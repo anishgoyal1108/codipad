@@ -182,8 +182,19 @@ for (const webview of ui.webviews ?? []) {
 if (ui.notebook?.enabled) {
 	test('notebook runs a cell on the host kernel', async () => {
 		await openFile('parity.ipynb');
-		await expect(page.locator('.notebookOverlay').first()).toBeVisible({ timeout: 60_000 });
-		await runCommand('Notebook: Run All');
+		const notebook = page.locator('.notebookOverlay').first();
+		await expect(notebook).toBeVisible({ timeout: 60_000 });
+		await page.waitForTimeout(3_000);
+		await handleDialogs();
+		await snap('notebook-opened');
+		// Run the way a user would: the notebook toolbar's Run All, else the cell's own shortcut.
+		const runAll = notebook.locator('.notebook-toolbar-container').getByText(/Run All/i).first();
+		if (await runAll.isVisible().catch(() => false)) {
+			await runAll.click();
+		} else {
+			await notebook.locator('.cell-editor-container .monaco-editor').first().click();
+			await page.keyboard.press('Control+Enter');
+		}
 		const kernel = new RegExp(ui.notebook.kernel ?? 'Python', 'i');
 		const deadline = Date.now() + 4 * 60_000;
 		let ran = false;
