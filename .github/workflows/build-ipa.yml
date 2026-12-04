@@ -129,8 +129,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Meson and Ninja
-        run: python3 -m pip install --upgrade meson ninja
+      # iSH links its Linux vDSO with `clang -fuse-ld=lld`; Apple's toolchain has no lld.
+      - name: Install Meson, Ninja and LLVM lld
+        run: |
+          python3 -m pip install --upgrade meson ninja
+          brew install lld
+          ld.lld --version
 
       - name: Show toolchain and free disk
         id: toolchain

@@ -28,6 +28,8 @@ jobs:
       - name: Toolchain
         run: |
           python3 -m pip install --upgrade meson ninja
+          brew install lld
+          ld.lld --version
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           meson --version; ninja --version
