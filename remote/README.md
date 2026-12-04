@@ -1,0 +1,63 @@
+# CodiPad remote host
+
+Run the VS Code Server that the iPad connects to over Tailscale. Extensions, terminals, language servers and CLIs run on the host; the iPad (CodiPad or Safari) is the UI. The server is Microsoft's VS Code Server (web) for exactly the commit CodiPad pins in `build/source-manifest.json`, so client and server always match.
+
+```
+iPad (CodiPad / Safari) ──HTTPS on your tailnet──▶ tailscale serve :443 ──▶ 127.0.0.1:8000 VS Code Server (systemd user service)
+                                                                             └─ extensions, terminals, CLIs, dig hooks
+```
+
+## Host setup (once)
+
+Requirements: Linux x64 or arm64, Python 3.10+, Tailscale with MagicDNS and HTTPS certificates enabled for the tailnet.
+
+```sh
+git clone https://github.com/anishgoyal1108/codipad ~/github.com/anishgoyal1108/codipad
+export CODIPAD_REMOTE_MANIFEST=/path/to/manifest.json      # see remote/ci/manifest.json for the format
+alias codipad-remote="python3 ~/github.com/anishgoyal1108/codipad/remote/codipad-remote.py"
+
+codipad-remote install                        # pinned server, access token (0600), systemd user service
+loginctl enable-linger "$USER"                # keep it running while logged out
+tailscale serve --bg --https=443 http://127.0.0.1:8000
+codipad-remote sync                           # install the manifest's extensions on the server
+codipad-remote check                          # server, Tailscale, extensions, commands, dig hooks
+codipad-remote url --qr                       # scan on the iPad; Share > Add to Home Screen
+```
+
+The token is the only credential. The server listens on 127.0.0.1, and `tailscale serve` exposes it to your tailnet only (never `tailscale funnel`).
+
+## Verify end to end before using the iPad
+
+From another machine on the tailnet (for example the laptop), run the WebKit test against the same URL the iPad opens:
+
+```sh
+# on the host: print the URL of the scratch workspace the test uses
+codipad-remote url --e2e
+# on the laptop: save it once (0600), then run
+install -m 600 /dev/null ~/.config/codipad-remote/e2e-url && echo 'https://…' > ~/.config/codipad-remote/e2e-url
+CODIPAD_REMOTE_MANIFEST=/path/to/manifest.json remote/e2e/run.sh
+```
+
+The test connects, accepts workspace trust, runs `codipad-remote check` in the remote terminal, opens each webview in the manifest (for example the Claude Code panel), runs a notebook cell on the host kernel, and checks that the manifest's `activation_required` extensions activated without errors. The HTML report is in `remote/e2e/report`. On Arch and other non-Debian systems it runs in Microsoft's Playwright container with host networking.
+
+## Manifest
+
+| Key | Meaning |
+| --- | --- |
+| `server.port` | Local port (default 8000). `server.commit`/`server.version` override the CodiPad pin. |
+| `folder` | Folder the server opens by default. |
+| `extensions` | Extension IDs, or `{ "id", "version", "pre_release" }`. `sync` installs or upgrades them. |
+| `activation_required` | Extensions that must activate without errors once used. |
+| `commands` | `{ "name", "run", "expect", "timeout", "required", "cwd" }`, run in a login shell on the host. |
+| `dig` | `{ "cli", "repo" }`: checks the Claude Code SessionStart and PreToolUse hooks on a registered repo. |
+| `ui.webviews` | `{ "name", "command", "open", "text" }`: Command Palette titles the test runs, and text expected inside the webview. |
+| `ui.notebook` | `{ "enabled", "kernel" }`: run `parity.ipynb` with a kernel whose picker label matches `kernel`. |
+| `require_tailscale`, `check_service` | Set to `false` only for CI. |
+
+## Upgrades
+
+- **Extensions:** `codipad-remote sync` upgrades everything in the manifest. Add an extension to the manifest, then sync.
+- **VS Code:** when this fork moves to a new VS Code pin, rebuild the IPA, then on the host: `git pull && codipad-remote upgrade` installs the server for the new commit next to the old one, re-syncs extensions and restarts. `--prune` removes servers for other commits.
+- **Check after every upgrade:** `codipad-remote check`, then the laptop end-to-end test.
+
+`.github/workflows/remote-harness.yml` runs this same code against a throwaway server in CI on every change to `remote/`.

@@ -1,0 +1,20 @@
+{
+  "_comment": "Self-test manifest for .github/workflows/remote-harness.yml: open extensions only, no Tailscale or systemd.",
+  "server": { "port": 8000 },
+  "require_tailscale": false,
+  "check_service": false,
+  "extensions": ["ms-python.python", "ms-toolsai.jupyter", "redhat.vscode-yaml"],
+  "activation_required": ["ms-python.python"],
+  "commands": [
+    { "name": "python3", "run": "python3 --version", "expect": "Python 3" },
+    { "name": "git", "run": "git --version", "expect": "git version" },
+    { "name": "ipykernel importable", "run": "python3 -c 'import ipykernel; print(ipykernel.__version__)'" },
+    { "name": "optional tool missing is only a warning", "run": "definitely-not-installed --version", "required": false }
+  ],
+  "ui": {
+    "webviews": [
+      { "name": "Markdown preview", "open": "README.md", "command": "Markdown: Open Preview to the Side", "text": "CodiPad remote end-to-end workspace" }
+    ],
+    "notebook": { "enabled": true, "kernel": "Python" }
+  }
+}

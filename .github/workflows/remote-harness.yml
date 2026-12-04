@@ -1,0 +1,78 @@
+name: Remote harness self-test
+
+# Proves remote/codipad-remote.py and the WebKit end-to-end test against a real VS Code Server for
+# CodiPad's pinned commit, on a throwaway runner with open extensions only (remote/ci/manifest.json).
+# Your own host runs the same code with your manifest; see remote/README.md.
+
+on:
+  push:
+    branches: ['ci/remote']
+  pull_request:
+    paths: ['remote/**', '.github/workflows/remote-harness.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CODIPAD_REMOTE_MANIFEST: ${{ github.workspace }}/remote/ci/manifest.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Python kernel for the notebook check
+        run: python3 -m pip install --quiet ipykernel
+
+      - name: Install the pinned VS Code Server
+        run: .github/scripts/annotate-run.sh "install" python3 remote/codipad-remote.py install --no-systemd
+
+      - name: Start the server
+        run: |
+          nohup python3 remote/codipad-remote.py serve > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fsS -o /dev/null "http://127.0.0.1:8000/version" && break || sleep 2
+          done
+          curl -sS -o /dev/null -w 'GET /version -> %{http_code}\n' "http://127.0.0.1:8000/version" || true
+
+      - name: Sync extensions
+        run: .github/scripts/annotate-run.sh "sync" python3 remote/codipad-remote.py sync
+
+      - name: Host check
+        run: .github/scripts/annotate-run.sh "host check" python3 remote/codipad-remote.py check
+
+      - name: WebKit end-to-end test
+        working-directory: remote/e2e
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps webkit
+          export CODIPAD_REMOTE_URL="$(python3 ../codipad-remote.py url --local --e2e)"
+          npx playwright test
+
+      - name: Server log on failure
+        if: failure()
+        run: |
+          tail -n 120 "$RUNNER_TEMP/server.log" || true
+          .github/scripts/annotate-run.sh "server log" sh -c "tail -n 60 '$RUNNER_TEMP/server.log'; exit 1" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report
+          path: |
+            remote/e2e/report
+            remote/e2e/test-results
+          if-no-files-found: ignore
+          retention-days: 7
