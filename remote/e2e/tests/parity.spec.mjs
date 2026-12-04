@@ -40,6 +40,26 @@ async function snap(name) {
 	await test.info().attach(name, { body: await page.screenshot(), contentType: 'image/png' });
 }
 
+/**
+ * Accepts workspace trust and other expected modal dialogs; any other dialog fails the test with its
+ * text, so the report says what blocked the UI.
+ */
+async function handleDialogs() {
+	const box = page.locator('.monaco-dialog-box');
+	for (let i = 0; i < 3 && await box.isVisible().catch(() => false); i++) {
+		const text = (await box.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+		console.log(`[dialog] ${text}`);
+		test.info().annotations.push({ type: 'dialog', description: text });
+		const accept = box.getByRole('button', { name: /Yes, I trust|^Trust|Allow|Continue|^OK$|^Yes$/i }).first();
+		if (!(await accept.count())) {
+			await snap('unexpected-dialog');
+			throw new Error(`Unexpected dialog: ${text}`);
+		}
+		await accept.click({ timeout: 10_000 });
+		await page.waitForTimeout(1_000);
+	}
+}
+
 async function acceptTrustIfAsked() {
 	const yes = page.getByRole('button', { name: /Yes, I trust/i });
 	for (let i = 0; i < 10; i++) {
@@ -53,6 +73,7 @@ async function acceptTrustIfAsked() {
 
 /** Runs a command from the Command Palette by its title. */
 async function runCommand(title) {
+	await handleDialogs();
 	await page.keyboard.press('Escape');
 	await page.keyboard.press('F1');
 	const input = page.locator('.quick-input-widget input.input');
@@ -82,7 +103,9 @@ async function terminalRun(command) {
 	await runCommand('Terminal: Create New Terminal');
 	const terminal = page.locator('.terminal-wrapper.active .xterm, .terminal-wrapper .xterm').last();
 	await expect(terminal).toBeVisible({ timeout: 60_000 });
-	await terminal.click();
+	await page.waitForTimeout(2_000);
+	await handleDialogs();
+	await terminal.click({ timeout: 30_000 });
 	await page.waitForTimeout(1500); // let the shell print its prompt
 	await page.keyboard.type(command, { delay: 5 });
 	await page.keyboard.press('Enter');
@@ -95,11 +118,12 @@ async function hostCheck(extraArgs = '') {
 	await terminalRun(`rm -f parity-report.json parity-report.txt; ./run-check.sh ${extraArgs}; echo CODIPAD_CHECK_EXIT=$?`);
 	let report = null;
 	await expect.poll(async () => {
+		await handleDialogs();
 		const text = await readRemote(reportPath);
 		if (!text) { return false; }
 		try { report = JSON.parse(text); } catch { return false; }
 		return Date.parse(report.time) >= started - 120_000;
-	}, { message: `report at ${reportPath}`, timeout: 15 * 60_000, intervals: [5_000] }).toBe(true);
+	}, { message: `report at ${reportPath}`, timeout: 8 * 60_000, intervals: [5_000] }).toBe(true);
 	await test.info().attach(`host-check${extraArgs ? '-' + extraArgs.replace(/\W+/g, '') : ''}.json`,
 		{ body: JSON.stringify(report, null, 1), contentType: 'application/json' });
 	return report;
