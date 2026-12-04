@@ -11,7 +11,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 url_file="${XDG_CONFIG_HOME:-$HOME/.config}/codipad-remote/e2e-url"
-CODIPAD_REMOTE_URL="${CODIPAD_REMOTE_URL:-$(cat "$url_file" 2>/dev/null || true)}"
+export CODIPAD_REMOTE_URL="${CODIPAD_REMOTE_URL:-$(cat "$url_file" 2>/dev/null || true)}"
 : "${CODIPAD_REMOTE_URL:?set CODIPAD_REMOTE_URL or save it in $url_file}"
 : "${CODIPAD_REMOTE_MANIFEST:?set CODIPAD_REMOTE_MANIFEST to the manifest JSON}"
 manifest="$(realpath "$CODIPAD_REMOTE_MANIFEST")"

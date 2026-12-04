@@ -411,7 +411,7 @@ def cmd_check(a, manifest):
             report.add("dig", "dig status", st.returncode == 0 and "not registered" not in st.stdout, st.stdout + st.stderr)
 
     # report
-    summary = {"time": dt.datetime.now().isoformat(timespec="seconds"), "host": platform.node(), "version": version,
+    summary = {"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "host": platform.node(), "version": version,
                "commit": commit, "ok": report.ok, "results": report.results}
     out_dir = Path(a.out_dir) if a.out_dir else STATE
     out_dir.mkdir(parents=True, exist_ok=True)
