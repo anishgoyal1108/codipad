@@ -14,9 +14,9 @@ name: Build unsigned IPA
 #     -in CodiPad-unsigned.ipa.enc -out CodiPad-unsigned.ipa
 
 on:
-  # Pushing a tag named build-* starts a build with the default inputs below.
+  # Pushing to the ci/build branch starts a build with the default inputs below.
   push:
-    tags: ['build-*']
+    branches: ['ci/build']
   workflow_dispatch:
     inputs:
       vscode_extras:
@@ -43,7 +43,7 @@ on:
 permissions:
   contents: read
 
-# Inputs are empty on tag pushes; format() maps an unset boolean to '' so it falls back to true.
+# Inputs are empty on pushes; format() maps an unset boolean to '' so it falls back to true.
 env:
   WITH_EXTRAS: ${{ format('{0}', inputs.vscode_extras) != 'false' }}
   WITH_SYNC: ${{ format('{0}', inputs.settings_sync) != 'false' }}

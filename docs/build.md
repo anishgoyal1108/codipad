@@ -165,7 +165,7 @@ Microsoft operates the Settings Sync service for its VS Code products. Using it 
 
 ## Build in GitHub Actions
 
-The **Build unsigned IPA** workflow (`.github/workflows/build-ipa.yml`) builds the app without a local Mac. Run it from the repository's **Actions** tab. A `ubuntu-24.04-arm` job builds the Debian root filesystem and the agent host's SQLite addon in Docker, then an `xcode-27` job builds the app with signing disabled and uploads `CodiPad-unsigned.ipa`. Inputs select VS Code extras, Settings Sync, Microsoft Marketplace and the bundle identifier. With the extras enabled in a public repository, such as a GitHub fork, add an `IPA_PASSPHRASE` repository secret: the workflow then uploads `CodiPad-unsigned.ipa.enc`, encrypted with that passphrase, and refuses to run without it. Decrypt the download before signing it.
+The **Build unsigned IPA** workflow (`.github/workflows/build-ipa.yml`) builds the app without a local Mac. Run it from the repository's **Actions** tab, or push to the `ci/build` branch to build with the default inputs. A `ubuntu-24.04-arm` job builds the Debian root filesystem and the agent host's SQLite addon in Docker, then an `xcode-27` job builds the app with signing disabled and uploads `CodiPad-unsigned.ipa`. Inputs select VS Code extras, Settings Sync, Microsoft Marketplace and the bundle identifier. With the extras enabled in a public repository, such as a GitHub fork, add an `IPA_PASSPHRASE` repository secret: the workflow then uploads `CodiPad-unsigned.ipa.enc`, encrypted with that passphrase, and refuses to run without it. Decrypt the download before signing it.
 
 ```sh
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 \
