@@ -1,8 +1,8 @@
 name: Source checks
 
+# Manual only in this fork: macOS minutes on a private repository come out of the Actions quota.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

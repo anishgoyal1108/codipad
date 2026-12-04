@@ -1,5 +1,7 @@
 <h1><img src="media/codipad-hero.png" width="100%" alt="CodiPad — Code on iPad. With a local Linux terminal."></h1>
 
+> **Fork of [bendews/CodiPad](https://github.com/bendews/CodiPad).** This fork adds optional Settings Sync (`--with-settings-sync`) and a GitHub Actions workflow that builds an unsigned IPA without a local Mac. See [Enable Settings Sync](docs/build.md#enable-settings-sync) and [Build in GitHub Actions](docs/build.md#build-in-github-actions). Upstream history is preserved; all original work is credited to its authors.
+
 CodiPad is built on Code - OSS, the open-source project behind Visual Studio Code. On iPadOS 18 and later, open a project from Files, edit a TypeScript file, then run `npm start` against the same folder in a local Debian terminal. Both the editor and the shell run on your iPad.
 
 [Install on your iPad](docs/build.md#install-on-an-ipad) · [Try the simulator](docs/build.md#run-in-the-simulator) · [Contribute](CONTRIBUTING.md)

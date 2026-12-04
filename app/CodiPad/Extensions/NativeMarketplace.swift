@@ -56,7 +56,7 @@ final class NativeMarketplaceClient {
         for (name, value) in headers where Self.isSafeHeader(name: name, value: value) {
             request.setValue(value, forHTTPHeaderField: name)
         }
-        return try await MarketplaceURLSessionRequest(responseLimit: Self.maximumResponseBodyBytes).run(request, configuration: configuration)
+        return try await MarketplaceURLSessionRequest(responseLimit: Self.maximumResponseBodyBytes, validate: Self.validate).run(request, configuration: configuration)
     }
 
     static func validate(_ url: URL?) throws {
@@ -80,6 +80,88 @@ final class NativeMarketplaceClient {
     }
 }
 
+/// HTTPS access to the Settings Sync store configured in the app bundle (`configurationSync.store`).
+///
+/// The workbench cannot call the store with `fetch` from its WKWebView origin (CORS), so the
+/// `sync.request` bridge method uses this client. Only the hosts named by the bundled store's
+/// `url`, `stableUrl` and `insidersUrl` are reachable, including across redirects.
+final class NativeSyncClient {
+    static let maximumRequestBodyBytes = 16 * 1024 * 1024
+    static let maximumResponseBodyBytes = 64 * 1024 * 1024
+
+    private let configuration: URLSessionConfiguration
+
+    private static let allowedHosts: Set<String> = {
+        guard let file = Bundle.main.url(forResource: "product", withExtension: "json", subdirectory: "Exthost"),
+              let data = try? Data(contentsOf: file),
+              let product = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let store = product["configurationSync.store"] as? [String: Any] else { return [] }
+        var hosts = Set<String>()
+        for key in ["url", "stableUrl", "insidersUrl"] {
+            guard let text = store[key] as? String,
+                  let url = URL(string: text),
+                  url.scheme?.lowercased() == "https",
+                  url.user == nil, url.password == nil,
+                  let host = url.host?.lowercased(), !host.isEmpty else { continue }
+            hosts.insert(host)
+        }
+        return hosts
+    }()
+
+    init(configuration: URLSessionConfiguration = .ephemeral) {
+        self.configuration = configuration
+    }
+
+    func request(
+        url: URL,
+        method: String = "GET",
+        headers: [String: String] = [:],
+        body: Data? = nil
+    ) async throws -> NativeMarketplaceResponse {
+        try Self.validate(url)
+        let normalizedMethod = method.uppercased()
+        guard ["GET", "POST", "DELETE", "HEAD"].contains(normalizedMethod) else {
+            throw NativeMarketplaceError(code: "MethodNotAllowed", message: "Settings Sync requests support GET, POST, DELETE and HEAD")
+        }
+        guard (body?.count ?? 0) <= Self.maximumRequestBodyBytes else {
+            throw NativeMarketplaceError(code: "RequestTooLarge", message: "Settings Sync request body exceeds the size limit")
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = normalizedMethod
+        request.httpBody = body
+        request.timeoutInterval = 60
+        // The store uses ETag preconditions; let If-None-Match / 304 pass through untouched.
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        for (name, value) in headers where Self.isSafeHeader(name: name, value: value) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return try await MarketplaceURLSessionRequest(responseLimit: Self.maximumResponseBodyBytes, validate: Self.validate).run(request, configuration: configuration)
+    }
+
+    static func validate(_ url: URL?) throws {
+        guard !allowedHosts.isEmpty else {
+            throw NativeMarketplaceError(code: "SyncUnavailable", message: "This build has no Settings Sync store configured")
+        }
+        guard let url,
+              url.scheme?.lowercased() == "https",
+              (url.port ?? 443) == 443,
+              url.user == nil,
+              url.password == nil,
+              let host = url.host?.lowercased(),
+              allowedHosts.contains(host) else {
+            throw NativeMarketplaceError(code: "HostNotAllowed", message: "The URL is outside the configured Settings Sync store")
+        }
+    }
+
+    /// The store requires `Authorization`; cookies and connection-level headers are never forwarded.
+    private static func isSafeHeader(name: String, value: String) -> Bool {
+        let lower = name.lowercased()
+        return !["host", "cookie", "content-length", "connection"].contains(lower) &&
+            !name.contains("\r") && !name.contains("\n") && !value.contains("\r") && !value.contains("\n")
+    }
+}
+
 struct NativeMarketplaceResponse {
     let status: Int
     let headers: [String: String]
@@ -88,6 +170,8 @@ struct NativeMarketplaceResponse {
 
 private final class MarketplaceURLSessionRequest: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate {
     private let responseLimit: Int
+    /// Origin policy applied to the response URL and to every redirect.
+    private let validate: (URL?) throws -> Void
     private var continuation: CheckedContinuation<NativeMarketplaceResponse, Error>?
     private var session: URLSession?
     private var task: URLSessionDataTask?
@@ -98,8 +182,9 @@ private final class MarketplaceURLSessionRequest: NSObject, URLSessionDataDelega
     private var declaredLength = "unknown"
     private var redirectError: NativeMarketplaceError?
 
-    init(responseLimit: Int) {
+    init(responseLimit: Int, validate: @escaping (URL?) throws -> Void) {
         self.responseLimit = responseLimit
+        self.validate = validate
     }
 
     func run(_ request: URLRequest, configuration: URLSessionConfiguration) async throws -> NativeMarketplaceResponse {
@@ -138,7 +223,7 @@ private final class MarketplaceURLSessionRequest: NSObject, URLSessionDataDelega
             return
         }
         do {
-            try NativeMarketplaceClient.validate(http.url)
+            try validate(http.url)
         } catch let error as NativeMarketplaceError {
             completionHandler(.cancel)
             finish(.failure(error))
@@ -184,7 +269,7 @@ private final class MarketplaceURLSessionRequest: NSObject, URLSessionDataDelega
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         do {
-            try NativeMarketplaceClient.validate(request.url)
+            try validate(request.url)
             completionHandler(request)
         } catch let error as NativeMarketplaceError {
             redirectError = error

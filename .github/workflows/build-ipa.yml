@@ -1,0 +1,306 @@
+name: Build unsigned IPA
+
+# Builds CodiPad without a local Mac:
+#   1. linux-deps (ubuntu-24.04-arm): the Debian ARM64 rootfs and the agent host's SQLite addon,
+#      which scripts/build_rootfs.py builds in a native linux/arm64 Docker engine.
+#   2. ipa (xcode-27): everything else, then `xcodebuild` with signing disabled, packaged as
+#      Payload/CodiPad.app inside CodiPad-unsigned.ipa. Sign the IPA yourself before installing.
+#
+# With vscode_extras on, the IPA contains the Copilot extension and VS Code signing components,
+# whose licenses do not allow redistribution. Artifacts of a public repository can be downloaded
+# by any signed-in GitHub user, so in a public repository (such as a GitHub fork) the IPA is only
+# uploaded encrypted with the IPA_PASSPHRASE repository secret. Decrypt it locally with:
+#   openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 \
+#     -in CodiPad-unsigned.ipa.enc -out CodiPad-unsigned.ipa
+
+on:
+  # Pushing a tag named build-* starts a build with the default inputs below.
+  push:
+    tags: ['build-*']
+  workflow_dispatch:
+    inputs:
+      vscode_extras:
+        description: Bundle Copilot Chat and the local agent host (--with-vscode-extras)
+        type: boolean
+        default: true
+      settings_sync:
+        description: Enable Settings Sync with GitHub/Microsoft accounts (--with-settings-sync)
+        type: boolean
+        default: true
+      microsoft_marketplace:
+        description: Use the Microsoft Marketplace in the Extensions view (--with-microsoft-marketplace)
+        type: boolean
+        default: true
+      settings_sync_client_name:
+        description: Optional X-Client-Name override for the sync store (blank = CodiPad's own name)
+        type: string
+        default: ''
+      bundle_id:
+        description: Optional bundle identifier (blank = com.bendews.codipad)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# Inputs are empty on tag pushes; format() maps an unset boolean to '' so it falls back to true.
+env:
+  WITH_EXTRAS: ${{ format('{0}', inputs.vscode_extras) != 'false' }}
+  WITH_SYNC: ${{ format('{0}', inputs.settings_sync) != 'false' }}
+  WITH_MARKETPLACE: ${{ format('{0}', inputs.microsoft_marketplace) != 'false' }}
+  SYNC_CLIENT_NAME: ${{ inputs.settings_sync_client_name }}
+  BUNDLE_ID: ${{ inputs.bundle_id }}
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux-deps:
+    name: Linux ARM64 rootfs and addons
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore rootfs and addon cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build/rootfs
+            .build/agent-host
+          key: linux-deps-${{ env.WITH_EXTRAS }}-${{ hashFiles('build/runtime-manifest.json', 'build/source-manifest.json', 'scripts/build_rootfs.py', 'scripts/sources.py') }}
+
+      - name: Check the Docker engine
+        run: docker version --format '{{.Server.Os}}/{{.Server.Arch}}'
+
+      - name: Build rootfs (and agent-host addons)
+        run: |
+          if [ "$WITH_EXTRAS" = "true" ]; then
+            .github/scripts/annotate-run.sh "Linux rootfs" python3 scripts/build_rootfs.py
+          else
+            .github/scripts/annotate-run.sh "Linux rootfs" python3 scripts/build_rootfs.py --rootfs-only
+          fi
+          ls -la .build/rootfs
+          # Keep the artifact layout (rootfs/, agent-host/) stable even when no addons are built.
+          mkdir -p .build/agent-host
+          [ -n "$(ls -A .build/agent-host)" ] || touch .build/agent-host/.placeholder
+          find .build/agent-host \( -name '*.node' -o -name 'receipt.json' \) -print
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-deps
+          path: |
+            .build/rootfs
+            .build/agent-host
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  ipa:
+    name: iPadOS app (unsigned IPA)
+    needs: linux-deps
+    runs-on: xcode-27
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check artifact protection
+        env:
+          IPA_PASSPHRASE: ${{ secrets.IPA_PASSPHRASE }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          if [ "$REPO_PRIVATE" != "true" ] && [ "$WITH_EXTRAS" = "true" ] && [ -z "$IPA_PASSPHRASE" ]; then
+            echo "::error::This repository is public. Add an IPA_PASSPHRASE repository secret so the IPA, which bundles Copilot, is uploaded encrypted."
+            exit 1
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Meson and Ninja
+        run: python3 -m pip install --upgrade meson ninja
+
+      - name: Show toolchain and free disk
+        id: toolchain
+        run: |
+          echo "xcode=$(xcodebuild -version | tr '\n' ' ' | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          sysctl -n hw.ncpu hw.memsize
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Free disk space
+        run: |
+          for path in "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" \
+                      "$HOME/hostedtoolcache/CodeQL" /usr/local/lib/node_modules/@angular \
+                      "$HOME/.ghcup" /opt/pipx; do
+            sudo rm -rf "$path" || true
+          done
+          df -h "$GITHUB_WORKSPACE"
+
+      # Fail fast on the Swift files this fork changes before the long native builds start.
+      - name: Type-check the native Settings Sync client
+        run: |
+          .github/scripts/annotate-run.sh "Swift type-check" xcrun --sdk iphoneos swiftc -typecheck \
+            -target arm64-apple-ios18.0 app/CodiPad/Extensions/NativeMarketplace.swift
+          .github/scripts/annotate-run.sh "Swift parse" xcrun swiftc -parse \
+            app/CodiPad/Workbench/NativeWorkspaceBridge.swift
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-deps
+          path: .build
+
+      # Caches are restored and saved explicitly so a failure late in the build still keeps the
+      # expensive native outputs for the next attempt.
+      - name: Restore download cache
+        id: downloads-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .build/cache
+            .build/workbench/tools
+          key: downloads-${{ hashFiles('build/runtime-manifest.json', 'build/source-manifest.json', 'scripts/vscode_extras.py', 'scripts/workbench.py') }}
+          restore-keys: downloads-
+
+      - name: Restore Node.js iOS build cache
+        id: node-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .build/iphoneos/node
+          key: node-ios-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('build/runtime-manifest.json', 'patches/node/**', 'scripts/build_node.py') }}
+
+      - name: Restore upstream npm dependency cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .build/workbench/upstream-deps
+          key: upstream-deps-${{ env.WITH_EXTRAS }}-${{ hashFiles('build/source-manifest.json', 'workbench/package-lock.json', 'scripts/workbench.py') }}
+
+      - name: Build native dependencies (Node.js, libarchive, iSH)
+        id: deps
+        run: |
+          args=(--build-deps --sdk iphoneos --rootfs .build/rootfs/rootfs.tar.gz)
+          [ "$WITH_EXTRAS" = "true" ] && args+=(--with-vscode-extras)
+          .github/scripts/annotate-run.sh "Native dependencies" python3 scripts/build.py "${args[@]}"
+
+      # The app links Node's static archives and headers; the object files are only needed while
+      # building them. Dropping them keeps the Node cache entry small.
+      - name: Trim the Node.js build before caching
+        if: steps.deps.outcome == 'success' && steps.node-cache.outputs.cache-hit != 'true'
+        run: |
+          for dir in obj obj.target obj.host; do
+            rm -rf ".build/iphoneos/node/source/out/Release/$dir"
+          done
+          du -sh .build/iphoneos/node || true
+
+      - name: Save Node.js iOS build cache
+        if: steps.deps.outcome == 'success' && steps.node-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .build/iphoneos/node
+          key: ${{ steps.node-cache.outputs.cache-primary-key }}
+
+      - name: Build CodiPad.app
+        run: |
+          args=(--sdk iphoneos --configuration Release --rootfs .build/rootfs/rootfs.tar.gz)
+          [ "$WITH_EXTRAS" = "true" ] && args+=(--with-vscode-extras)
+          [ "$WITH_SYNC" = "true" ] && args+=(--with-settings-sync)
+          [ "$WITH_MARKETPLACE" = "true" ] && args+=(--with-microsoft-marketplace)
+          [ -n "$SYNC_CLIENT_NAME" ] && args+=(--settings-sync-client-name "$SYNC_CLIENT_NAME")
+          [ -n "$BUNDLE_ID" ] && args+=(--bundle-id "$BUNDLE_ID")
+          echo "build.py ${args[*]}"
+          .github/scripts/annotate-run.sh "CodiPad.app" python3 scripts/build.py "${args[@]}"
+
+      - name: Save upstream npm dependency cache
+        if: always() && steps.npm-cache.outputs.cache-hit != 'true' && hashFiles('.build/workbench/upstream-deps/.codipad-dependencies') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: .build/workbench/upstream-deps
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+
+      - name: Save download cache
+        if: always() && steps.downloads-cache.outputs.cache-hit != 'true' && hashFiles('.build/cache/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .build/cache
+            .build/workbench/tools
+          key: ${{ steps.downloads-cache.outputs.cache-primary-key }}
+
+      - name: Package unsigned IPA
+        run: |
+          app=.build/iphoneos/DerivedData/Build/Products/Release-iphoneos/CodiPad.app
+          test -d "$app"
+          staging="$RUNNER_TEMP/ipa"
+          rm -rf "$staging" && mkdir -p "$staging/Payload"
+          ditto "$app" "$staging/Payload/CodiPad.app"
+          (cd "$staging" && zip -qry "$GITHUB_WORKSPACE/CodiPad-unsigned.ipa" Payload)
+          ls -lh CodiPad-unsigned.ipa
+          python3 - "$app/BuildReceipt.json" <<'PYTHON'
+          import json, sys
+          receipt = json.load(open(sys.argv[1]))
+          product = receipt["workbench"]
+          print("Source revision:", receipt["source"]["revision"])
+          print("VS Code extras:", receipt["vscodeExtras"])
+          print("Microsoft Marketplace:", product["microsoftMarketplace"])
+          print("Settings Sync:", bool(product.get("settingsSync")))
+          PYTHON
+
+      - name: Encrypt IPA
+        env:
+          IPA_PASSPHRASE: ${{ secrets.IPA_PASSPHRASE }}
+        run: |
+          if [ -z "$IPA_PASSPHRASE" ]; then
+            echo "No IPA_PASSPHRASE secret: uploading the IPA unencrypted (private repository)."
+            exit 0
+          fi
+          openssl_bin="$(brew --prefix openssl@3 2>/dev/null)/bin/openssl"
+          [ -x "$openssl_bin" ] || openssl_bin=openssl
+          "$openssl_bin" version
+          "$openssl_bin" enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -salt \
+            -in CodiPad-unsigned.ipa -out CodiPad-unsigned.ipa.enc -pass env:IPA_PASSPHRASE
+          "$openssl_bin" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 \
+            -in CodiPad-unsigned.ipa.enc -pass env:IPA_PASSPHRASE | cmp - CodiPad-unsigned.ipa
+          rm CodiPad-unsigned.ipa
+          ls -lh CodiPad-unsigned.ipa.enc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CodiPad-unsigned-ipa
+          path: CodiPad-unsigned.ipa*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Annotate compiler errors
+        if: failure()
+        run: |
+          log=.build/iphoneos/xcodebuild-Release.log
+          [ -f "$log" ] || exit 0
+          grep -nE "(error|fatal error): " "$log" | head -40 > "$RUNNER_TEMP/compile-errors.txt" || true
+          [ -s "$RUNNER_TEMP/compile-errors.txt" ] || exit 0
+          .github/scripts/annotate-run.sh "xcodebuild errors" sh -c "cat '$RUNNER_TEMP/compile-errors.txt'; exit 1" || true
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            .build/iphoneos/*.log
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

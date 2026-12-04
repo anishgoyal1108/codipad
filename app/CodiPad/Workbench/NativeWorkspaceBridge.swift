@@ -138,7 +138,7 @@ final class NativeWorkspaceBridge: NSObject {
         "process.home", "dialog.open", "workspace.current", "workspace.identify", "workspace.commit", "workspace.cancel", "workspace.completeRelocation", "window.openExternal", "window.openScene", "window.showEditor",
         "exthost.scan", "exthost.catalogGeneration", "exthost.start", "exthost.send", "exthost.stop", "exthost.assertStopped", "exthost.prepareWindowReload", "exthost.cancelWindowReload",
         "agentHost.start", "agentHost.stop", "agentHost.status", "agentHost.authorizeDirectories", "agentHost.reauthorizeDirectories",
-        "marketplace.request", "marketplace.cancel", "extension.install", "extension.download", "extension.exportVSIX", "extension.updateMetadata", "extension.releasePublication",
+        "marketplace.request", "marketplace.cancel", "sync.request", "sync.cancel", "extension.install", "extension.download", "extension.exportVSIX", "extension.updateMetadata", "extension.releasePublication",
         "extension.getVSIXManifest", "extension.installVSIX", "extension.cancelInstall", "extension.uninstall", "extension.profileFenceAcquire", "extension.profileFenceRelease", "extension.publishBrowserResources", "extension.registeredPackages", "extension.collect", "extension.hostLease",
         "extension.resolveBrowserResource",
         "secrets.get", "secrets.set", "secrets.delete", "secrets.keys",
@@ -182,6 +182,7 @@ final class NativeWorkspaceBridge: NSObject {
     private lazy var agentWorkspaceRoots = NativeAgentWorkspaceRoots(fileSystem: fileSystem)
     private var agentWorkspaceRootsRestored = false
     private let marketplace = NativeMarketplaceClient()
+    private let syncClient = NativeSyncClient()
     private let marketplaceTaskLock = NSLock()
     private var marketplaceTasks: [String: Task<Void, Never>] = [:]
     private var marketplacePendingCancellations: [String: Date] = [:]
@@ -556,7 +557,9 @@ final class NativeWorkspaceBridge: NSObject {
             }
         case "marketplace.request":
             handleMarketplaceRequest(params: params, token: token)
-        case "marketplace.cancel":
+        case "sync.request":
+            handleSyncRequest(params: params, token: token)
+        case "marketplace.cancel", "sync.cancel":
             guard Set(params.keys) == ["requestId"], let id = Self.installRequestID(params) else {
                 reject(token, "malformedRequest", "invalid Marketplace request identity"); return
             }
@@ -1063,6 +1066,60 @@ final class NativeWorkspaceBridge: NSObject {
                 token.send(Self.error(error.code, error.message))
             } catch {
                 token.send(Self.error("MarketplaceRequestFailed", error.localizedDescription))
+            }
+        }
+        marketplaceTasks[requestId] = task
+        marketplaceTaskLock.unlock()
+    }
+
+    /// Settings Sync store requests. Shares the request-identity and cancellation bookkeeping with
+    /// Marketplace requests (identities are UUIDs); the origin policy lives in `NativeSyncClient`.
+    private func handleSyncRequest(params: [String: Any], token: ReplyToken) {
+        guard Set(params.keys).isSubset(of: ["requestId", "url", "method", "headers", "bodyBase64"]),
+              let requestId = Self.installRequestID(params),
+              let text = params["url"] as? String, text.count <= 16_384, let url = URL(string: text),
+              params["method"] == nil || params["method"] is String,
+              params["headers"] == nil || params["headers"] is [String: String],
+              params["bodyBase64"] == nil || params["bodyBase64"] is String else {
+            reject(token, "malformedRequest", "invalid Settings Sync request")
+            return
+        }
+        let encodedBody = params["bodyBase64"] as? String ?? ""
+        guard encodedBody.utf8.count <= ((NativeSyncClient.maximumRequestBodyBytes + 2) / 3) * 4,
+              let body = Data(base64Encoded: encodedBody), body.count <= NativeSyncClient.maximumRequestBodyBytes else {
+            reject(token, "RequestTooLarge", "invalid or oversized Settings Sync body")
+            return
+        }
+        let method = params["method"] as? String ?? "GET"
+        let headers = params["headers"] as? [String: String] ?? [:]
+        marketplaceTaskLock.lock()
+        if marketplacePendingCancellations.removeValue(forKey: requestId) != nil {
+            marketplaceTaskLock.unlock()
+            reject(token, "Cancelled", "Settings Sync request cancelled")
+            return
+        }
+        guard marketplaceTasks[requestId] == nil, !isTornDown else {
+            marketplaceTaskLock.unlock()
+            reject(token, "DuplicateRequest", "Settings Sync request identity is already active")
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self, !self.isTornDown else { return }
+            defer {
+                self.marketplaceTaskLock.lock()
+                self.marketplaceTasks.removeValue(forKey: requestId)
+                self.marketplaceTaskLock.unlock()
+            }
+            do {
+                let response = try await self.syncClient.request(url: url, method: method, headers: headers, body: body.isEmpty ? nil : body)
+                guard !self.isTornDown else { return }
+                token.send(Self.ok(["status": response.status, "headers": response.headers, "bodyBase64": response.body.base64EncodedString()]))
+            } catch is CancellationError {
+                token.send(Self.error("Cancelled", "Settings Sync request cancelled"))
+            } catch let error as NativeMarketplaceError {
+                token.send(Self.error(error.code, error.message))
+            } catch {
+                token.send(Self.error("SyncRequestFailed", error.localizedDescription))
             }
         }
         marketplaceTasks[requestId] = task

@@ -88,6 +88,7 @@ If you mounted the image, quit CodiPad before running `hdiutil detach "$linux_di
 | `--rootfs PATH` | Supply a prebuilt Linux ARM64 root filesystem as a `.tar.gz`. Building the optional agent host’s SQLite addon from scratch still requires Docker. |
 | `--docker-context NAME` | Use a specific Linux ARM64 Docker engine. |
 | `--rebuild` | Rebuild generated artifacts for the selected target. |
+| `--with-settings-sync` | Enable Settings Sync against Microsoft's sync store. [Enable Settings Sync](#enable-settings-sync) |
 
 Run `python3 scripts/build.py --help` for all options. For an Xcode failure, the build prints the log path under `.build/<sdk>/`.
 
@@ -149,6 +150,29 @@ Prefetching saves the archives to `.build/cache/vscode-extras/`. To include them
 To return to the default app, omit the extras flag, archive paths, and gallery options from the build command.
 
 The permission to use these components locally and the permission to distribute them in an IPA are separate. Publishing a build with extras requires redistribution rights for the bundled components. Copilot services also require account access.
+
+## Enable Settings Sync
+
+Settings Sync is off in the default app. To turn it on, build with `--with-settings-sync`. The build adds a `configurationSync.store` entry to the bundled product, and the workbench then registers the upstream Settings Sync account, enablement and auto-sync services. When the pinned VS Code archive is available (`--with-vscode-extras`), its store definition is used; otherwise the build uses the same Microsoft store URLs.
+
+```sh
+python3 scripts/build.py --sdk iphoneos --configuration Release --with-vscode-extras --with-settings-sync
+```
+
+Sign in from **Accounts > Backup and Sync Settings…** with the GitHub or Microsoft account you use for Settings Sync elsewhere. Requests to the store go through the native `sync.request` bridge, which only reaches the hosts named in the bundled store definition, because the workbench's own `fetch` is subject to CORS in WKWebView. `--settings-sync-client-name NAME` overrides the `X-Client-Name` header the store receives.
+
+Microsoft operates the Settings Sync service for its VS Code products. Using it from another build is at your own discretion and may stop working without notice.
+
+## Build in GitHub Actions
+
+The **Build unsigned IPA** workflow (`.github/workflows/build-ipa.yml`) builds the app without a local Mac. Run it from the repository's **Actions** tab. A `ubuntu-24.04-arm` job builds the Debian root filesystem and the agent host's SQLite addon in Docker, then an `xcode-27` job builds the app with signing disabled and uploads `CodiPad-unsigned.ipa`. Inputs select VS Code extras, Settings Sync, Microsoft Marketplace and the bundle identifier. With the extras enabled in a public repository, such as a GitHub fork, add an `IPA_PASSPHRASE` repository secret: the workflow then uploads `CodiPad-unsigned.ipa.enc`, encrypted with that passphrase, and refuses to run without it. Decrypt the download before signing it.
+
+```sh
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 \
+  -in CodiPad-unsigned.ipa.enc -out CodiPad-unsigned.ipa
+```
+
+Sign the IPA before installing it.
 
 ## Prepare a binary release
 

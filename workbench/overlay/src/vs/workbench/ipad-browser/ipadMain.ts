@@ -157,6 +157,10 @@ import { UserDataSyncStoreService } from '../../platform/userDataSync/common/use
 import { UserDataSyncLocalStoreService } from '../../platform/userDataSync/common/userDataSyncLocalStoreService.js';
 import { UserDataSyncResourceProviderService } from '../../platform/userDataSync/common/userDataSyncResourceProvider.js';
 import { IUserDataSyncMachinesService, UserDataSyncMachinesService } from '../../platform/userDataSync/common/userDataSyncMachines.js';
+import { UserDataSyncAccountService } from '../../platform/userDataSync/common/userDataSyncAccount.js';
+import { UserDataAutoSyncService } from '../../platform/userDataSync/common/userDataAutoSyncService.js';
+import { UserDataSyncEnablementService } from '../services/userDataSync/browser/userDataSyncEnablementService.js';
+import { isSettingsSyncConfigured, NativeUserDataSyncStoreService } from './nativeUserDataSync.js';
 import { IExtensionGalleryService } from '../../platform/extensionManagement/common/extensionManagement.js';
 import { NativeMarketplaceGalleryService } from './marketplaceRequestService.js';
 
@@ -257,9 +261,20 @@ registerSingleton(IUserDataSyncLocalStoreService, UserDataSyncLocalStoreService,
 registerSingleton(IUserDataSyncResourceProviderService, UserDataSyncResourceProviderService, InstantiationType.Delayed);
 registerSingleton(IUserDataSyncMachinesService, UserDataSyncMachinesService, InstantiationType.Delayed);
 registerSingleton(IUserDataSyncService, UserDataSyncService, InstantiationType.Delayed);
-overrideServiceInstance(IUserDataSyncAccountService, new DisabledUserDataSyncAccountService());
-overrideServiceInstance(IUserDataSyncEnablementService, new DisabledUserDataSyncEnablementService());
-overrideServiceInstance(IUserDataAutoSyncService, new DisabledUserDataAutoSyncService());
+// Settings Sync is a build option (`--with-settings-sync`). With a configured store and the native
+// bridge present, register the upstream account/enablement/auto-sync services and a store service
+// whose requests use the native `sync.request` channel. Otherwise keep sync explicitly disabled.
+// These registrations come after the store service above, so they win in `initServices`.
+if (isNativeAvailable() && isSettingsSyncConfigured(product)) {
+	registerSingleton(IUserDataSyncStoreService, NativeUserDataSyncStoreService, InstantiationType.Delayed);
+	registerSingleton(IUserDataSyncAccountService, UserDataSyncAccountService, InstantiationType.Delayed);
+	registerSingleton(IUserDataSyncEnablementService, UserDataSyncEnablementService, InstantiationType.Delayed);
+	registerSingleton(IUserDataAutoSyncService, UserDataAutoSyncService, InstantiationType.Eager /* starts auto sync */);
+} else {
+	overrideServiceInstance(IUserDataSyncAccountService, new DisabledUserDataSyncAccountService());
+	overrideServiceInstance(IUserDataSyncEnablementService, new DisabledUserDataSyncEnablementService());
+	overrideServiceInstance(IUserDataAutoSyncService, new DisabledUserDataAutoSyncService());
+}
 // Reject unavailable local sandbox inspection. Remote workspaces use the remote helper channel.
 overrideServiceInstance(ISandboxHelperService, {
 	_serviceBrand: undefined,

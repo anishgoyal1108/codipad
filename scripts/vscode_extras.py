@@ -114,6 +114,16 @@ def inspect_darwin_archive(path: Path):
     return data, license_lines, receipt, proposals
 
 
+def read_settings_sync_store(path: Path) -> dict | None:
+    """Return configurationSync.store from the pinned macOS archive's product.json, if present."""
+    if sha256_file(path) != DARWIN_ARCHIVE_SHA256:
+        raise ValueError(f"VS Code macOS archive SHA-256 does not match the {VERSION} pin")
+    with ZipFile(path) as archive:
+        product = json.loads(archive.read(DARWIN_ROOT + "product.json"))
+    store = product.get("configurationSync.store")
+    return store if isinstance(store, dict) else None
+
+
 def stage_workbench(inputs, output: Path, product: dict) -> dict:
     data, license_lines, receipt, proposals = inputs
     for source, destination in DARWIN_FILES.items():

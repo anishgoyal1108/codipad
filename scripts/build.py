@@ -244,6 +244,10 @@ def main(argv=None) -> int:
     gallery.add_argument("--with-microsoft-marketplace", action="store_true",
                          help="Configure the Microsoft Visual Studio Marketplace for an authorized build")
     gallery.add_argument("--extension-gallery", type=Path, help="JSON configuration for an authorized HTTPS extension gallery")
+    parser.add_argument("--with-settings-sync", action="store_true",
+                        help="Enable Settings Sync against Microsoft's sync store (GitHub/Microsoft accounts)")
+    parser.add_argument("--settings-sync-client-name",
+                        help="Override the X-Client-Name header sent to the sync store (requires --with-settings-sync)")
     parser.add_argument("--vscode-darwin-archive", type=Path, help="Local VSCode-darwin-arm64.zip for --with-vscode-extras")
     parser.add_argument("--vscode-linux-archive", type=Path, help="Local vscode-server-linux-arm64.tar.gz for --with-vscode-extras")
     parser.add_argument("--rebuild", action="store_true", help="Force rebuilding generated artifacts instead of reusing cached outputs")
@@ -252,6 +256,8 @@ def main(argv=None) -> int:
 
     if not args.prepare_sources and (not hasattr(hashlib, "file_digest") or not hasattr(tarfile, "data_filter")):
         parser.error("the build requires hashlib.file_digest and tarfile extraction filters; use Python 3.12 or later")
+    if args.settings_sync_client_name and not args.with_settings_sync:
+        parser.error("--settings-sync-client-name requires --with-settings-sync")
     if args.allow_provisioning_updates and not args.team:
         parser.error("--allow-provisioning-updates requires --team")
     if args.extended_virtual_addressing and (not args.team or args.configuration != "Debug"):
@@ -292,6 +298,8 @@ def _run_build(args, shared_execution: bool) -> int:
             vscode_darwin_archive=darwin_archive,
             extension_gallery=gallery,
             microsoft_marketplace=args.with_microsoft_marketplace,
+            settings_sync=args.with_settings_sync,
+            settings_sync_client_name=args.settings_sync_client_name,
             minify=minify,
         )
         runtime_record = native_runtime.prepare_app(

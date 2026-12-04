@@ -187,6 +187,33 @@ def load_extension_gallery(path: Path) -> dict:
     return gallery
 
 
+# Settings Sync store used by Microsoft's VS Code builds. When the pinned VS Code archive is
+# available (--with-vscode-extras), its product.json value is used instead of this default.
+DEFAULT_SETTINGS_SYNC_STORE = {
+    "url": "https://vscode-sync.trafficmanager.net/",
+    "stableUrl": "https://vscode-sync.trafficmanager.net/",
+    "insidersUrl": "https://vscode-sync-insiders.trafficmanager.net/",
+    "canSwitch": False,
+    "authenticationProviders": {
+        "github": {"scopes": ["user:email"]},
+        "microsoft": {"scopes": ["openid", "profile", "email", "offline_access"]},
+    },
+}
+
+
+def settings_sync_store(vscode_darwin_archive: Path | None) -> dict:
+    store = vscode_extras.read_settings_sync_store(vscode_darwin_archive) if vscode_darwin_archive else None
+    store = store or DEFAULT_SETTINGS_SYNC_STORE
+    for key in ("url", "stableUrl", "insidersUrl"):
+        url = urlsplit(store.get(key, ""))
+        if url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None:
+            raise ValueError(f"Settings Sync store {key} must be an HTTPS URL without credentials")
+    providers = store.get("authenticationProviders")
+    if not isinstance(providers, dict) or not providers:
+        raise ValueError("Settings Sync store requires at least one authentication provider")
+    return store
+
+
 def gallery_settings(custom_gallery: dict | None, microsoft_marketplace: bool) -> dict:
     if microsoft_marketplace:
         if custom_gallery is not None:
@@ -203,8 +230,17 @@ def gallery_settings(custom_gallery: dict | None, microsoft_marketplace: bool) -
 
 
 def build(reuse_existing: bool = True, vscode_darwin_archive: Path | None = None, minify: bool = False,
-          extension_gallery: dict | None = None, microsoft_marketplace: bool = False) -> dict:
+          extension_gallery: dict | None = None, microsoft_marketplace: bool = False,
+          settings_sync: bool = False, settings_sync_client_name: str | None = None) -> dict:
     gallery = gallery_settings(extension_gallery, microsoft_marketplace)
+    if settings_sync_client_name and not settings_sync:
+        raise ValueError("--settings-sync-client-name requires --with-settings-sync")
+    if settings_sync_client_name is not None and (
+        not settings_sync_client_name or len(settings_sync_client_name) > 64
+        or not all(c.isalnum() or c in "-_." for c in settings_sync_client_name)
+    ):
+        raise ValueError("Settings Sync client name must be 1-64 characters of [A-Za-z0-9._-]")
+    sync_store = settings_sync_store(vscode_darwin_archive) if settings_sync else None
     manifest, resolved = validate(ROOT / "build/source-manifest.json")
     vendor = resolved["vendor"]
     extras = vscode_extras.inspect_darwin_archive(vscode_darwin_archive) if vscode_darwin_archive else None
@@ -244,6 +280,8 @@ def build(reuse_existing: bool = True, vscode_darwin_archive: Path | None = None
         "vscodeExtras": extras[2] if extras else None,
         "extensionGallery": gallery.get("extensionsGallery"),
         "microsoftMarketplace": microsoft_marketplace,
+        "settingsSync": sync_store,
+        "settingsSyncClientName": settings_sync_client_name,
         "minify": minify,
     }
 
@@ -280,6 +318,12 @@ def build(reuse_existing: bool = True, vscode_darwin_archive: Path | None = None
         product.pop("extensionsGallery", None)
         product.pop("codipadMicrosoftMarketplace", None)
         product.update(gallery)
+        product.pop("configurationSync.store", None)
+        product.pop("codipadSettingsSyncClientName", None)
+        if sync_store:
+            product["configurationSync.store"] = sync_store
+        if settings_sync_client_name:
+            product["codipadSettingsSyncClientName"] = settings_sync_client_name
         if extras:
             vscode_extras.stage_workbench(extras, output, product)
         product["commit"] = revision

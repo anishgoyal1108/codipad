@@ -1,9 +1,11 @@
 /*---------------------------------------------------------------------------------------------
- *  CodiPad iPad workbench — Marketplace-only native request adapter.
+ *  CodiPad iPad workbench — scoped native request adapter.
  *
- *  Keep the native URLSession path scoped to the upstream gallery service. The general workbench
- *  IRequestService remains unchanged; the native bridge enforces Marketplace HTTPS origins and
- *  redirects before returning a response body.
+ *  Keep the native URLSession path scoped to specific upstream services. The general workbench
+ *  IRequestService remains unchanged. Each channel maps to a native client that enforces its own
+ *  HTTPS origins and redirects before returning a response body:
+ *    - `marketplace`: the configured extension gallery.
+ *    - `sync`: the configured Settings Sync store (see nativeUserDataSync.ts).
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../base/common/cancellation.js';
@@ -31,9 +33,12 @@ interface MarketplaceResponse {
 	readonly bodyBase64: string;
 }
 
+/** Native bridge channels. Each has `<channel>.request` and `<channel>.cancel` methods. */
+export type NativeRequestChannel = 'marketplace' | 'sync';
+
 export class MarketplaceRequestService extends AbstractRequestService {
 
-	constructor(@ILogService logService: ILogService) {
+	constructor(@ILogService logService: ILogService, private readonly channel: NativeRequestChannel = 'marketplace') {
 		super(logService);
 	}
 
@@ -43,7 +48,7 @@ export class MarketplaceRequestService extends AbstractRequestService {
 				throw new CancellationError();
 			}
 			if (!options.url) {
-				throw new Error('[codipad-marketplace] request URL is required');
+				throw new Error(`[codipad-${this.channel}] request URL is required`);
 			}
 
 			const data = options.data === undefined ? undefined : VSBuffer.fromString(options.data).buffer;
@@ -54,7 +59,7 @@ export class MarketplaceRequestService extends AbstractRequestService {
 				return Array.isArray(value) ? [[name, value.join(', ')]] : [];
 			}));
 			const requestId = generateUuid();
-			const request = callNative<MarketplaceResponse>('marketplace.request', {
+			const request = callNative<MarketplaceResponse>(`${this.channel}.request`, {
 				requestId,
 				url: options.url,
 				method: options.type ?? (data === undefined ? 'GET' : 'POST'),
@@ -66,7 +71,7 @@ export class MarketplaceRequestService extends AbstractRequestService {
 			const cancelled = new Promise<never>((_, reject) => { cancel = () => {
 				if (cancellationSent) { return; }
 				cancellationSent = true;
-				void callNative('marketplace.cancel', { requestId }).catch(() => {});
+				void callNative(`${this.channel}.cancel`, { requestId }).catch(() => {});
 				reject(new CancellationError());
 			}; });
 			const listener = token.onCancellationRequested(cancel);
@@ -79,7 +84,7 @@ export class MarketplaceRequestService extends AbstractRequestService {
 			}
 
 			if (!Number.isInteger(response?.status) || typeof response.bodyBase64 !== 'string') {
-				throw new Error('[codipad-marketplace] native request returned a malformed response');
+				throw new Error(`[codipad-${this.channel}] native request returned a malformed response`);
 			}
 
 			return {
