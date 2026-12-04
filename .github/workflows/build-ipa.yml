@@ -189,17 +189,16 @@ jobs:
           path: .build/workbench/upstream-deps
           key: upstream-deps-${{ env.WITH_EXTRAS }}-${{ hashFiles('build/source-manifest.json', 'workbench/package-lock.json', 'scripts/workbench.py') }}
 
-      - name: Build native dependencies (Node.js, libarchive, iSH)
-        id: deps
-        run: |
-          args=(--build-deps --sdk iphoneos --rootfs .build/rootfs/rootfs.tar.gz)
-          [ "$WITH_EXTRAS" = "true" ] && args+=(--with-vscode-extras)
-          .github/scripts/annotate-run.sh "Native dependencies" python3 scripts/build.py "${args[@]}"
+      # Node.js is the slowest dependency (about two hours on a cold cache), so it builds and is
+      # cached on its own: a later failure must not throw it away.
+      - name: Build Node.js for iOS
+        id: node
+        run: .github/scripts/annotate-run.sh "Node.js" python3 scripts/build_node.py --sdk iphoneos
 
       # The app links Node's static archives and headers; the object files are only needed while
       # building them. Dropping them keeps the Node cache entry small.
       - name: Trim the Node.js build before caching
-        if: steps.deps.outcome == 'success' && steps.node-cache.outputs.cache-hit != 'true'
+        if: steps.node.outcome == 'success' && steps.node-cache.outputs.cache-hit != 'true'
         run: |
           for dir in obj obj.target obj.host; do
             rm -rf ".build/iphoneos/node/source/out/Release/$dir"
@@ -207,11 +206,18 @@ jobs:
           du -sh .build/iphoneos/node || true
 
       - name: Save Node.js iOS build cache
-        if: steps.deps.outcome == 'success' && steps.node-cache.outputs.cache-hit != 'true'
+        if: steps.node.outcome == 'success' && steps.node-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .build/iphoneos/node
           key: ${{ steps.node-cache.outputs.cache-primary-key }}
+
+      - name: Build libarchive and iSH
+        id: deps
+        run: |
+          args=(--build-deps --sdk iphoneos --rootfs .build/rootfs/rootfs.tar.gz)
+          [ "$WITH_EXTRAS" = "true" ] && args+=(--with-vscode-extras)
+          .github/scripts/annotate-run.sh "Native dependencies" python3 scripts/build.py "${args[@]}"
 
       - name: Build CodiPad.app
         run: |
@@ -284,6 +290,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Annotate native build logs
+        if: failure()
+        run: |
+          .github/scripts/annotate-log.sh "iSH build.log" .build/iphoneos/ish/build.log
+          for log in .build/iphoneos/libarchive/*.log; do
+            .github/scripts/annotate-log.sh "libarchive $(basename "$log")" "$log"
+          done
 
       - name: Annotate compiler errors
         if: failure()

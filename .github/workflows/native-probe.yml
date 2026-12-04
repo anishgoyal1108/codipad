@@ -1,0 +1,52 @@
+name: Native dependency probe
+
+# Fast diagnosis for the iPadOS native libraries that do not need the Node.js build:
+# prepares the pinned sources, then builds libarchive and the iSH kernel on the same runner image as
+# the IPA build and reports their logs as annotations.
+
+on:
+  push:
+    branches: ['ci/probe']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Toolchain
+        run: |
+          python3 -m pip install --upgrade meson ninja
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          meson --version; ninja --version
+          .github/scripts/annotate-run.sh "toolchain" sh -c 'xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; meson --version; ninja --version; exit 1' || true
+
+      - name: Prepare sources
+        run: .github/scripts/annotate-run.sh "prepare sources" python3 scripts/build.py --prepare-sources
+
+      - name: Build libarchive and iSH
+        working-directory: scripts
+        run: |
+          ../.github/scripts/annotate-run.sh "libarchive + iSH" python3 -c '
+          import build_libarchive, build_ish
+          build_libarchive.build(sdk="iphoneos")
+          build_ish.build(sdk="iphoneos", jobs=3)
+          '
+
+      - name: Annotate native build logs
+        if: failure()
+        run: |
+          .github/scripts/annotate-log.sh "iSH build.log" .build/iphoneos/ish/build.log
+          for log in .build/iphoneos/libarchive/*.log; do .github/scripts/annotate-log.sh "libarchive $(basename "$log")" "$log"; done
