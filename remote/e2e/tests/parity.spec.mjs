@@ -182,7 +182,7 @@ for (const webview of ui.webviews ?? []) {
 if (ui.notebook?.enabled) {
 	test('notebook runs a cell on the host kernel', async () => {
 		await openFile('parity.ipynb');
-		await expect(page.locator('.notebook-editor')).toBeVisible({ timeout: 60_000 });
+		await expect(page.locator('.notebookOverlay').first()).toBeVisible({ timeout: 60_000 });
 		await runCommand('Notebook: Run All');
 		const kernel = new RegExp(ui.notebook.kernel ?? 'Python', 'i');
 		const deadline = Date.now() + 4 * 60_000;
