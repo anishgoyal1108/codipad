@@ -250,6 +250,11 @@ jobs:
             .build/workbench/tools
           key: ${{ steps.downloads-cache.outputs.cache-primary-key }}
 
+      - name: Check Exthost survives sideload re-signing
+        run: |
+          .github/scripts/annotate-run.sh "Exthost Mach-O check" \
+            python3 scripts/darwin_binaries.py check .build/iphoneos/DerivedData/Build/Products/Release-iphoneos/CodiPad.app/Exthost
+
       - name: Package unsigned IPA
         run: |
           app=.build/iphoneos/DerivedData/Build/Products/Release-iphoneos/CodiPad.app
