@@ -3,7 +3,7 @@
 Run the VS Code Server that the iPad connects to over Tailscale. Extensions, terminals, language servers and CLIs run on the host; the iPad (CodiPad or Safari) is the UI. The server is Microsoft's VS Code Server (web) for exactly the commit CodiPad pins in `build/source-manifest.json`, so client and server always match.
 
 ```
-iPad (CodiPad / Safari) ──HTTPS on your tailnet──▶ tailscale serve :443 ──▶ 127.0.0.1:8000 VS Code Server (systemd user service)
+iPad (CodiPad / Safari) ──HTTPS on your tailnet──▶ tailscale serve :443/:8443 ──▶ 127.0.0.1:8000 VS Code Server (systemd user service)
                                                                              └─ extensions, terminals, CLIs, dig hooks
 ```
 
@@ -18,13 +18,13 @@ alias codipad-remote="python3 ~/github.com/anishgoyal1108/codipad/remote/codipad
 
 codipad-remote install                        # pinned server, access token (0600), systemd user service
 loginctl enable-linger "$USER"                # keep it running while logged out
-tailscale serve --bg --https=443 http://127.0.0.1:8000
+tailscale serve --bg --https=443 http://127.0.0.1:8000   # or --https=8443 if 443 serves something else
 codipad-remote sync                           # install the manifest's extensions on the server
 codipad-remote check                          # server, Tailscale, extensions, commands, dig hooks
 codipad-remote url                            # paste into CodiPad (see below); --qr for Safari
 ```
 
-The token is the only credential. The server listens on 127.0.0.1, and `tailscale serve` exposes it to your tailnet only (never `tailscale funnel`).
+The token is the only credential. The server listens on 127.0.0.1, and `tailscale serve` exposes it to your tailnet only (never `tailscale funnel`; `check` fails if Funnel exposes it). Tailscale serves HTTPS on 443, 8443 or 10000; `url` and `check` find whichever port proxies `/` to the server.
 
 ## Connect from the CodiPad app
 
@@ -67,7 +67,7 @@ The test connects, accepts workspace trust, runs `codipad-remote check` in the r
 ## Upgrades
 
 - **Extensions:** `codipad-remote sync` upgrades everything in the manifest. Add an extension to the manifest, then sync.
-- **VS Code:** when this fork moves to a new VS Code pin, rebuild the IPA, then on the host: `git pull && codipad-remote upgrade` installs the server for the new commit next to the old one, re-syncs extensions and restarts. `--prune` removes servers for other commits.
+- **VS Code:** when this fork moves to a new VS Code pin, rebuild the IPA, then on the host: `git pull && codipad-remote upgrade` installs the server for the new commit next to the old one, re-syncs extensions and restarts. `--prune` removes servers for other commits. The server refuses a client from a different commit ("version mismatch" in CodiPad), so update both sides together.
 - **Check after every upgrade:** `codipad-remote check`, then the laptop end-to-end test.
 
 `.github/workflows/remote-harness.yml` runs this same code against a throwaway server in CI on every change to `remote/`.

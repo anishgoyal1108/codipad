@@ -301,7 +301,33 @@ def http_probe(port: int, token: str) -> tuple[bool, str]:
         return False, str(e)
 
 
+def serve_https_ports(serve_status: dict, port: int) -> tuple[list[int], list[int]]:
+    """(HTTPS ports whose root handler proxies to the server, those also open to Funnel)."""
+    targets = {f"{scheme}{host}:{port}" for scheme in ("http://", "") for host in ("127.0.0.1", "localhost")}
+    ports, funneled = set(), set()
+
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        web, tcp, funnel = node.get("Web"), node.get("TCP") or {}, node.get("AllowFunnel") or {}
+        if isinstance(web, dict):
+            for host_port, conf in web.items():
+                handler = ((conf or {}).get("Handlers") or {}).get("/") or {}
+                served = host_port.rpartition(":")[2]
+                if (str(handler.get("Proxy", "")).rstrip("/") in targets and served.isdigit()
+                        and (tcp.get(served) or {}).get("HTTPS") is True):
+                    ports.add(int(served))
+                    if funnel.get(host_port):
+                        funneled.add(int(served))
+        for value in node.values():
+            walk(value)
+
+    walk(serve_status)
+    return sorted(ports, key=lambda p: (p != 443, p)), sorted(funneled)
+
+
 def tailscale_state(port: int) -> tuple[bool | None, str, str]:
+    """(ok, detail, https base URL of the server on the tailnet or "")."""
     if not shutil.which("tailscale"):
         return None, "tailscale CLI not found", ""
     st = run(["tailscale", "status", "--json"], timeout=20)
@@ -309,9 +335,17 @@ def tailscale_state(port: int) -> tuple[bool | None, str, str]:
         return False, (st.stderr or st.stdout).strip(), ""
     dns = json.loads(st.stdout).get("Self", {}).get("DNSName", "").rstrip(".")
     sv = run(["tailscale", "serve", "status", "--json"], timeout=20)
-    text = sv.stdout
-    ok = f"127.0.0.1:{port}" in text or f"localhost:{port}" in text
-    return ok, ("serving https://" + dns if ok else f"tailscale serve does not proxy to 127.0.0.1:{port}"), dns
+    try:
+        status = json.loads(sv.stdout or "{}")
+    except json.JSONDecodeError:
+        return False, f"cannot read `tailscale serve status --json`: {(sv.stderr or sv.stdout).strip()[:200]}", ""
+    ports, funneled = serve_https_ports(status, port)
+    if not ports:
+        return False, f"no tailscale serve HTTPS port proxies / to 127.0.0.1:{port}", ""
+    base = f"https://{dns}" if ports[0] == 443 else f"https://{dns}:{ports[0]}"
+    if funneled:
+        return False, f"Funnel exposes the server publicly on :{', :'.join(map(str, funneled))}; run `tailscale funnel reset`", base
+    return True, f"serving {base}", base
 
 
 def run_in_shell(command: str, cwd: str | None, timeout: int) -> subprocess.CompletedProcess:
@@ -426,8 +460,16 @@ def cmd_check(a, manifest):
 # ------------------------------------------------------------------ url, status, upgrade
 def cmd_url(a, manifest):
     token = ensure_token()
-    _, detail, dns = tailscale_state(port_of(manifest))
-    base = f"https://{dns}" if dns and not a.local else f"http://127.0.0.1:{port_of(manifest)}"
+    ok, detail, tailnet = tailscale_state(port_of(manifest))
+    if a.local:
+        base = f"http://127.0.0.1:{port_of(manifest)}"
+    elif tailnet:
+        base = tailnet
+        if not ok:
+            print(f"warning: {detail}", file=sys.stderr)
+    else:
+        sys.exit(f"error: {detail}. Expose the server with `tailscale serve --bg --https=<443|8443|10000> "
+                 f"http://127.0.0.1:{port_of(manifest)}`, or use --local on this machine.")
     folder = (a.folder or str(E2E_WORKSPACE)) if a.e2e else (a.folder or manifest.get("folder"))
     query = {"tkn": token}
     if folder:
