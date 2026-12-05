@@ -21,10 +21,20 @@ loginctl enable-linger "$USER"                # keep it running while logged out
 tailscale serve --bg --https=443 http://127.0.0.1:8000
 codipad-remote sync                           # install the manifest's extensions on the server
 codipad-remote check                          # server, Tailscale, extensions, commands, dig hooks
-codipad-remote url --qr                       # scan on the iPad; Share > Add to Home Screen
+codipad-remote url                            # paste into CodiPad (see below); --qr for Safari
 ```
 
 The token is the only credential. The server listens on 127.0.0.1, and `tailscale serve` exposes it to your tailnet only (never `tailscale funnel`).
+
+## Connect from the CodiPad app
+
+1. On the host, run `codipad-remote url` and copy the URL (`https://<host>.<tailnet>.ts.net/?tkn=…&folder=…`).
+2. In CodiPad, open the Command Palette and run **Remote: Connect to Remote Server...**, then paste the URL.
+3. Confirm. CodiPad saves the token in the iPad Keychain and reopens the window on the host.
+
+The window then works like VS Code Remote on a desktop. Workspace extensions, terminals, tasks, and files run on the host. UI extensions (themes, keymaps, sign-in providers) run on the iPad. An extension installed in both places with kind `["ui", "workspace"]` runs on the iPad; to run it on the host, add it to `remote.extensionKind` (for example `"publisher.name": ["workspace"]`). **Remote: Close Remote Connection** returns to local mode. Reconnecting later doesn't ask for the URL again; run the command again to replace a token.
+
+iPadOS only allows encrypted connections to other machines, so CodiPad uses `wss://` and `https://` for any server that isn't on the iPad itself. Use the `tailscale serve` HTTPS address, not the host's plain port. Safari at the same URL still works as a fallback.
 
 ## Verify end to end before using the iPad
 

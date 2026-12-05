@@ -51,6 +51,7 @@ import { IExtensionResourceLoaderService } from '../../platform/extensionResourc
 import { IExtensionHostInitData, IStaticWorkspaceData, UIKind } from '../services/extensions/common/extensionHostProtocol.js';
 import { IWorkbenchEnvironmentService } from '../services/environment/common/environmentService.js';
 import { IpadExtensionHostKindPicker } from './nativeRemoteExtensionHostKindPicker.js';
+import { remoteServerConnectionToken } from './nativeRemoteServer.js';
 import { NativeExtensionHost, createNativeTransport } from './nativeExtensionHost.js';
 import { callNative } from './nativeBridge.js';
 import { IExtensionsScannerService } from '../../platform/extensionManagement/common/extensionsScannerService.js';
@@ -487,7 +488,8 @@ export class NativeIpadExtensionService extends AbstractExtensionService impleme
 			return this._resolveAuthorityOnExtensionHosts(ExtensionHostKind.LocalProcess, remoteAuthority);
 		}
 		const { host, port } = parseAuthorityWithPort(remoteAuthority);
-		if (!isLoopbackHost(host)) {
+		const connectionToken = remoteServerConnectionToken(remoteAuthority);
+		if (!isLoopbackHost(host) && connectionToken === undefined) {
 			const { confirmed } = await this._dialogService.confirm({
 				type: Severity.Warning,
 				message: localize('remoteConnectionConfirm', "Allow connecting to the remote server '{0}:{1}'?", host, port),
@@ -498,7 +500,7 @@ export class NativeIpadExtensionService extends AbstractExtensionService impleme
 				throw new RemoteAuthorityResolverError('Remote server connection was not allowed', RemoteAuthorityResolverErrorCode.NotAvailable);
 			}
 		}
-		return { authority: { authority: remoteAuthority, connectTo: { type: RemoteConnectionType.WebSocket, host, port }, connectionToken: undefined } };
+		return { authority: { authority: remoteAuthority, connectTo: { type: RemoteConnectionType.WebSocket, host, port }, connectionToken } };
 	}
 }
 

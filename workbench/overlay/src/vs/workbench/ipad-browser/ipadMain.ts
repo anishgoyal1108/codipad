@@ -32,6 +32,7 @@ import { callNative, isNativeAvailable } from './nativeBridge.js';
 import { AbstractPathService, IPathService } from '../services/path/common/pathService.js';
 import { NativeRemoteWorkspaceProvider, NativeLocalWorkspaceSelection, NativeWorkspaceFileSelection, parseNativeWorkspaceSelection, parseNativeLocalWorkspaceSelection, identifyNativeWorkspaceFile, commitNativeWorkspaceFile, cancelNativeWorkspaceFile, resolveNativeWorkspaceFolders, restoreRelocatedNativeEditors, remoteWorkspaceSceneStorage, sceneWorkspaceIdentifier } from './nativeRemoteWorkspace.js';
 import './nativeRemoteActions.js';
+import { loadRemoteServerToken, NativeRemoteWebSocketFactory, prepareRemoteResources } from './nativeRemoteServer.js';
 import { IOpenerService } from '../../platform/opener/common/opener.js';
 import { NativeExternalOpener } from './nativeExternalOpener.js';
 import { ServiceIdentifier } from '../../platform/instantiation/common/instantiation.js';
@@ -747,13 +748,25 @@ export class IpadMain extends Disposable {
 		// The optional remote authority is independent of the local Linux/embedded host.
 		// Resolver extensions can supply an upstream managed socket or WebSocket connection.
 		const remoteSocketFactoryService = new RemoteSocketFactoryService();
-		remoteSocketFactoryService.register(RemoteConnectionType.WebSocket, new BrowserSocketFactory(undefined));
+		remoteSocketFactoryService.register(RemoteConnectionType.WebSocket, new BrowserSocketFactory(new NativeRemoteWebSocketFactory()));
 		own(IRemoteSocketFactoryService, remoteSocketFactoryService);
 
 		const remoteAuthorityResolverService = new RemoteAuthorityResolverService(productService, {
 			getResourceUriProvider: () => uri => uri
 		});
 		own(IRemoteAuthorityResolverService, remoteAuthorityResolverService);
+		const remoteAuthority = this.workspaceProvider.remoteAuthority;
+		if (remoteAuthority && !remoteAuthority.includes('+')) {
+			prepareRemoteResources(remoteAuthority);
+			try {
+				const connectionToken = await loadRemoteServerToken(remoteAuthority);
+				if (connectionToken) {
+					remoteAuthorityResolverService._setAuthorityConnectionToken(remoteAuthority, connectionToken);
+				}
+			} catch (error) {
+				logService.error('[codipad-remote] Cannot read the saved server connection token', error);
+			}
+		}
 
 		const requireMicrosoftSigning = (globalThis as typeof globalThis & { __codipadMicrosoftSigning?: boolean }).__codipadMicrosoftSigning === true;
 		const signService = requireMicrosoftSigning ? new RequiredMicrosoftSignService(productService) : new SignService(productService);
