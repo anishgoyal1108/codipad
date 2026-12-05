@@ -13,6 +13,31 @@ permissions:
   contents: read
 
 jobs:
+  archives:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fingerprint the pinned VS Code server archive
+        run: |
+          commit=$(python3 -c "import json; print(json.load(open('build/source-manifest.json'))['upstream']['revision'])")
+          url="https://update.code.visualstudio.com/commit:$commit/server-linux-arm64/stable"
+          for i in 1 2; do
+            curl -fsSL "$url" -o "server-$i.tar.gz"
+          done
+          {
+            echo "url: $url"
+            curl -sSIL "$url" | grep -iE '^(location|content-length|last-modified|etag):' | tail -n 4
+            sha256sum server-1.tar.gz server-2.tar.gz
+            ls -l server-1.tar.gz server-2.tar.gz
+            tar -xzOf server-1.tar.gz vscode-server-linux-arm64/product.json | python3 -c "import json,sys; p=json.load(sys.stdin); print('product', p['version'], p['commit'], p.get('date'))"
+            tar -tzf server-1.tar.gz | grep -c '^vscode-server-linux-arm64/extensions/copilot/' | sed 's/^/copilot entries: /'
+          } > fingerprint.txt
+          cat fingerprint.txt
+          .github/scripts/annotate-run.sh "server archive fingerprint" sh -c 'cat fingerprint.txt; exit 1' || true
+
   probe:
     runs-on: xcode-27
     timeout-minutes: 45
