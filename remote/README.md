@@ -48,7 +48,7 @@ install -m 600 /dev/null ~/.config/codipad-remote/e2e-url && echo 'https://…' 
 CODIPAD_REMOTE_MANIFEST=/path/to/manifest.json remote/e2e/run.sh
 ```
 
-The test connects, accepts workspace trust, runs `codipad-remote check` in the remote terminal, opens each webview in the manifest (for example the Claude Code panel), runs a notebook cell on the host kernel, and checks that the manifest's `activation_required` extensions activated without errors. The HTML report is in `remote/e2e/report`. On Arch and other non-Debian systems it runs in Microsoft's Playwright container with host networking.
+The test connects, accepts workspace trust, runs `codipad-remote check` in the remote terminal, opens each webview in the manifest (for example the Claude Code panel), runs a notebook cell on the host kernel, and checks that the manifest's `activation_required` extensions activated without errors. A failed check does not stop the ones after it. The HTML report is in `remote/e2e/report`. On Arch and other non-Debian systems it runs in Microsoft's Playwright container with host networking.
 
 ## Manifest
 

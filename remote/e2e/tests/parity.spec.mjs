@@ -20,16 +20,20 @@ if (!token || !folder) {
 	throw new Error('CODIPAD_REMOTE_URL must contain tkn= and folder= (use `codipad-remote url --e2e`)');
 }
 
-test.describe.configure({ mode: 'serial' });
-
 /** @type {import('@playwright/test').Page} */
 let page;
 
+// The tests share one connected window, as a user's session does. After a failed test Playwright starts
+// a new worker for the tests that are left, so the window is opened and connected here, not in a test:
+// every check runs, whatever failed before it.
 test.beforeAll(async ({ browser }) => {
 	// 1366x1024 is a 12.9-inch iPad in landscape.
 	const context = await browser.newContext({ viewport: { width: 1366, height: 1024 } });
 	page = await context.newPage();
 	page.on('pageerror', error => console.log(`[page error] ${error.message}`));
+	await page.goto(target);
+	await expect(page.locator('.monaco-workbench')).toBeVisible({ timeout: 120_000 });
+	await acceptTrustIfAsked();
 });
 
 test.afterAll(async () => {
@@ -168,9 +172,6 @@ async function webviewContent(before, text) {
 }
 
 test('connects to the server and opens the workspace', async () => {
-	await page.goto(target);
-	await expect(page.locator('.monaco-workbench')).toBeVisible({ timeout: 120_000 });
-	await acceptTrustIfAsked();
 	// The Explorer lists the e2e workspace, which only exists on the host: the remote connection works.
 	await runCommand('View: Show Explorer');
 	await expect(page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'run-check.sh' }))
