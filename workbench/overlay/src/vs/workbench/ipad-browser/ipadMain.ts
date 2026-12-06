@@ -65,9 +65,11 @@ import { IUserDataInitializationService, UserDataInitializationService } from '.
 // but the service itself is genuine upstream browser code, so it is imported rather than stubbed.
 import '../../platform/meteredConnection/browser/meteredConnectionService.js';
 
-// Self-registering browser implementation (registerSingleton at file end), used by the markdown
-// renderer and webview layer to load extension-provided resources. No remote server involved.
-import '../../platform/extensionResourceLoader/browser/extensionResourceLoaderService.js';
+// Self-registering (registerSingleton at file end), used by the theme services, the markdown
+// renderer and the webview layer to load extension-provided resources. It is the upstream browser
+// implementation, except that resources of an extension on a remote server are read through the
+// file service: the server sends no CORS headers for this page's origin.
+import './remoteExtensionResourceLoader.js';
 // Gallery manifest service, browser variant: reads product.json's gallery config and does nothing
 // when no remote connection exists. It does not install anything; the native-side extension
 // pipeline is a separate, later concern.
