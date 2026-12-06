@@ -102,6 +102,8 @@ final class NativeWorkbenchAssetServer {
     private var clients: [ObjectIdentifier: Client] = [:]
     private var extensionCatalogs: [String: ExtensionCatalog] = [:]
     private var sceneNonces: Set<String> = []
+    private var rebindAttempts = 0
+    private var probing = false
 
     init(resourceRoot: URL) throws {
         guard resourceRoot.isFileURL, resourceRoot.query == nil, resourceRoot.fragment == nil else {
@@ -126,7 +128,7 @@ final class NativeWorkbenchAssetServer {
         queue.async { [self] in
             guard !closed else { completion(.failure(error("Closed", "workbench asset server is closed"))); return }
             guard preferredPort != 0 else { completion(.failure(error("InvalidPort", "the persisted workbench port is invalid"))); return }
-            if listener != nil {
+            if listener != nil || url != nil {
                 guard preferredPort == nil || preferredPort == (url?.port.map(UInt16.init) ?? requestedPort) else {
                     completion(.failure(error("PortMismatch", "workbench origin cannot change while running"))); return
                 }
@@ -138,36 +140,82 @@ final class NativeWorkbenchAssetServer {
             requestedPort = preferredPort
             waiters.append(completion)
             do {
-                let parameters = NWParameters.tcp
-                parameters.allowLocalEndpointReuse = false
-                parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: preferredPort.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
-                let server = try NWListener(using: parameters)
-                listener = server
-                server.stateUpdateHandler = { [weak self, weak server] state in
-                    guard let self, let server, self.listener === server else { return }
-                    switch state {
-                    case .ready:
-                        guard let port = server.port, self.requestedPort == nil || port.rawValue == self.requestedPort else {
-                            self.stop(self.error("PortUnavailable", "the persisted workbench port is unavailable")); return
-                        }
-                        self.url = URL(string: "http://127.0.0.1:\(port.rawValue)/\(self.nonce)/index.html")!
-                        let callbacks = self.waiters; self.waiters.removeAll()
-                        for callback in callbacks { callback(.success(self.url!)) }
-                    case .failed:
-                        self.stop(self.error(self.requestedPort == nil ? "Unavailable" : "PortUnavailable", "cannot bind the workbench origin"))
-                    default: break
-                    }
-                }
-                server.newConnectionHandler = { [weak self, weak server] connection in
-                    guard let self, let server, self.listener === server, self.url != nil else { connection.cancel(); return }
-                    self.accept(connection)
-                }
-                server.start(queue: queue)
+                let server = try listen(on: preferredPort)
                 queue.asyncAfter(deadline: .now() + 5) { [weak self, weak server] in
                     guard let self, let server, self.listener === server, self.url == nil else { return }
                     self.stop(self.error("Unavailable", "workbench listener did not become ready"))
                 }
             } catch { stop(self.error(preferredPort == nil ? "Unavailable" : "PortUnavailable", "cannot bind the workbench origin")) }
+        }
+    }
+
+    @discardableResult
+    private func listen(on port: UInt16?) throws -> NWListener {
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = false
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
+        let server = try NWListener(using: parameters)
+        listener = server
+        server.stateUpdateHandler = { [weak self, weak server] state in
+            guard let self, let server, self.listener === server else { return }
+            switch state {
+            case .ready:
+                self.rebindAttempts = 0
+                // A rebound listener keeps the origin that open pages already use.
+                guard self.url == nil else { return }
+                guard let port = server.port, self.requestedPort == nil || port.rawValue == self.requestedPort else {
+                    self.stop(self.error("PortUnavailable", "the persisted workbench port is unavailable")); return
+                }
+                self.url = URL(string: "http://127.0.0.1:\(port.rawValue)/\(self.nonce)/index.html")!
+                let callbacks = self.waiters; self.waiters.removeAll()
+                for callback in callbacks { callback(.success(self.url!)) }
+            case .failed:
+                if self.url != nil { self.rebind() }
+                else { self.stop(self.error(self.requestedPort == nil ? "Unavailable" : "PortUnavailable", "cannot bind the workbench origin")) }
+            default: break
+            }
+        }
+        server.newConnectionHandler = { [weak self, weak server] connection in
+            guard let self, let server, self.listener === server, self.url != nil else { connection.cancel(); return }
+            self.accept(connection)
+        }
+        server.start(queue: queue)
+        return server
+    }
+
+    /// iOS reclaims listening sockets while the app is suspended. Bind the published origin again on
+    /// the same port, so open pages, reloads, and origin-scoped storage keep working.
+    private func rebind() {
+        guard !closed, let published = url?.port, let port = UInt16(exactly: published) else { return }
+        if let old = listener {
+            old.stateUpdateHandler = nil
+            old.newConnectionHandler = nil
+            old.cancel()
+            listener = nil
+        }
+        // After this many failures, wait for the next foreground activation to try again.
+        guard rebindAttempts < 8 else { return }
+        let delay = rebindAttempts == 0 ? 0 : min(0.25 * Double(1 << (rebindAttempts - 1)), 4)
+        rebindAttempts += 1
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.closed, self.listener == nil, self.url != nil else { return }
+            do { try self.listen(on: port) } catch { self.rebind() }
+        }
+    }
+
+    /// Called when a scene returns to the foreground: probe the published origin and rebind it if the
+    /// listener no longer accepts connections.
+    func revalidate() {
+        queue.async { [self] in
+            guard !closed, let published = url?.port, let port = UInt16(exactly: published) else { return }
+            guard listener != nil else { rebindAttempts = 0; rebind(); return }
+            guard !probing else { return }
+            probing = true
+            NativeLoopbackProbe.check(port: port, queue: queue) { [weak self] healthy in
+                guard let self else { return }
+                self.probing = false
+                if !healthy, !self.closed, self.url != nil { self.rebindAttempts = 0; self.rebind() }
+            }
         }
     }
 
@@ -553,6 +601,11 @@ enum NativeWorkbenchAssetPool {
             throw error
         }
     }
+    /// Rebind the shared listener if iOS reclaimed it while the app was in the background.
+    static func revalidate() {
+        lock.lock(); let instance = server; lock.unlock()
+        instance?.revalidate()
+    }
     fileprivate static func release(_ instance: NativeWorkbenchAssetServer) {
         lock.lock()
         guard server === instance, owners > 0 else { lock.unlock(); return }
@@ -563,5 +616,34 @@ enum NativeWorkbenchAssetPool {
         lock.unlock()
         instance.close()
         lock.lock(); closing = false; lock.broadcast(); lock.unlock()
+    }
+}
+
+/// Whether something still accepts TCP connections on a loopback port. iOS reclaims listening sockets
+/// while the app is suspended, sometimes without reporting a listener failure.
+enum NativeLoopbackProbe {
+    private final class Once { var settled = false }
+
+    /// Calls completion once, on queue, after a connection succeeds or fails, or after one second.
+    static func check(port: UInt16, queue: DispatchQueue, completion: @escaping (Bool) -> Void) {
+        guard let endpoint = NWEndpoint.Port(rawValue: port) else { queue.async { completion(false) }; return }
+        let connection = NWConnection(host: "127.0.0.1", port: endpoint, using: .tcp)
+        let once = Once()
+        let settle: (Bool) -> Void = { healthy in
+            guard !once.settled else { return }
+            once.settled = true
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+            completion(healthy)
+        }
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready: settle(true)
+            case .failed, .waiting: settle(false)
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + 1) { settle(false) }
     }
 }

@@ -102,6 +102,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         view.layoutIfNeeded()
     }
 
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        // Listening sockets do not survive suspension; restore them before the page sends requests.
+        NativeWorkbenchAssetPool.revalidate()
+    }
+
     func sceneDidBecomeActive(_ scene: UIScene) {
         NativeSceneActivation.didBecomeActive(requestID: activationRequestID, sessionID: scene.session.persistentIdentifier,
                                               kind: window?.rootViewController is WorkbenchViewController ? windowKind : nil)

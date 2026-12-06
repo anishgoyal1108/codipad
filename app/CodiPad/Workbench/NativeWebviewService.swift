@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UIKit
 
 struct NativeWebviewServiceError: Error {
     let code: String
@@ -20,8 +21,11 @@ final class NativeWebviewService {
     private final class Host {
         let id: String
         let originHash: String
-        let listener: NWListener
+        var listener: NWListener
         var endpoint: String?
+        var port: UInt16?
+        var rebindAttempts = 0
+        var probing = false
         var clients: [UUID: Client] = [:]
         var waiters: [(Result<String, NativeWebviewServiceError>) -> Void] = []
         init(id: String, originHash: String, listener: NWListener) {
@@ -33,6 +37,7 @@ final class NativeWebviewService {
     private let queueKey = DispatchSpecificKey<Void>()
     private let assets: [String: Data]
     private var hosts: [String: Host] = [:]
+    private var foregroundObserver: NSObjectProtocol?
 
     init(resourceRoot: URL) throws {
         do {
@@ -45,6 +50,9 @@ final class NativeWebviewService {
             throw NativeWebviewServiceError(code: "Unavailable", message: "pinned webview resources are unavailable")
         }
         queue.setSpecific(key: queueKey, value: ())
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
+        ) { [weak self] _ in self?.revalidate() }
     }
 
     /// A stable id coalesces repeated mounts; each live webview gets a distinct loopback origin.
@@ -76,32 +84,78 @@ final class NativeWebviewService {
                 let host = Host(id: id, originHash: originHash, listener: listener)
                 host.waiters.append(completion)
                 self.hosts[id] = host
-                listener.stateUpdateHandler = { [weak self, weak host] state in
-                    guard let self, let host, self.hosts[id] === host else { return }
-                    switch state {
-                    case .ready:
-                        guard let port = host.listener.port else {
-                            self.remove(host, message: "webview listener has no port"); return
-                        }
-                        host.endpoint = "http://127.0.0.1:\(port.rawValue)/\(originHash)/pre"
-                        let waiters = host.waiters; host.waiters.removeAll()
-                        for waiter in waiters { waiter(.success(host.endpoint!)) }
-                    case .failed:
-                        self.remove(host, message: "webview listener failed")
-                    default: break
-                    }
-                }
-                listener.newConnectionHandler = { [weak self, weak host] connection in
-                    guard let self, let host, self.hosts[id] === host else { connection.cancel(); return }
-                    self.accept(connection, host: host)
-                }
-                listener.start(queue: self.queue)
+                self.attach(listener, to: host)
                 self.queue.asyncAfter(deadline: .now() + 5) { [weak self, weak host] in
                     guard let self, let host, host.endpoint == nil, self.hosts[id] === host else { return }
                     self.remove(host, message: "webview listener did not become ready")
                 }
             } catch {
                 completion(.failure(.init(code: "Unavailable", message: "cannot create isolated webview listener")))
+            }
+        }
+    }
+
+    private func attach(_ listener: NWListener, to host: Host) {
+        let id = host.id
+        listener.stateUpdateHandler = { [weak self, weak host, weak listener] state in
+            guard let self, let host, let listener, self.hosts[id] === host, host.listener === listener else { return }
+            switch state {
+            case .ready:
+                host.rebindAttempts = 0
+                // A rebound listener keeps the origin the webview frame already uses.
+                guard host.endpoint == nil else { return }
+                guard let port = listener.port else {
+                    self.remove(host, message: "webview listener has no port"); return
+                }
+                host.port = port.rawValue
+                host.endpoint = "http://127.0.0.1:\(port.rawValue)/\(host.originHash)/pre"
+                let waiters = host.waiters; host.waiters.removeAll()
+                for waiter in waiters { waiter(.success(host.endpoint!)) }
+            case .failed:
+                if host.endpoint != nil { self.rebind(host) }
+                else { self.remove(host, message: "webview listener failed") }
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self, weak host, weak listener] connection in
+            guard let self, let host, let listener, self.hosts[id] === host, host.listener === listener else { connection.cancel(); return }
+            self.accept(connection, host: host)
+        }
+        listener.start(queue: queue)
+    }
+
+    /// iOS reclaims listening sockets while the app is suspended. Bind the webview's origin again on the same port.
+    private func rebind(_ host: Host) {
+        guard hosts[host.id] === host, let port = host.port, let endpoint = NWEndpoint.Port(rawValue: port) else { return }
+        host.listener.stateUpdateHandler = nil
+        host.listener.newConnectionHandler = nil
+        host.listener.cancel()
+        // After this many failures, wait for the next foreground activation to try again.
+        guard host.rebindAttempts < 8 else { return }
+        let delay = host.rebindAttempts == 0 ? 0 : min(0.25 * Double(1 << (host.rebindAttempts - 1)), 4)
+        host.rebindAttempts += 1
+        queue.asyncAfter(deadline: .now() + delay) { [weak self, weak host] in
+            guard let self, let host, self.hosts[host.id] === host else { return }
+            do {
+                let parameters = NWParameters.tcp
+                parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: endpoint)
+                let listener = try NWListener(using: parameters)
+                host.listener = listener
+                self.attach(listener, to: host)
+            } catch { self.rebind(host) }
+        }
+    }
+
+    func revalidate() {
+        queue.async { [self] in
+            for host in hosts.values where !host.probing {
+                guard let port = host.port else { continue }
+                host.probing = true
+                NativeLoopbackProbe.check(port: port, queue: queue) { [weak self, weak host] healthy in
+                    guard let self, let host else { return }
+                    host.probing = false
+                    if !healthy, self.hosts[host.id] === host { host.rebindAttempts = 0; self.rebind(host) }
+                }
             }
         }
     }
@@ -158,6 +212,7 @@ final class NativeWebviewService {
     }
 
     deinit {
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
         for host in hosts.values {
             host.listener.cancel()
             for client in host.clients.values { client.timeout?.cancel(); client.connection.cancel() }
