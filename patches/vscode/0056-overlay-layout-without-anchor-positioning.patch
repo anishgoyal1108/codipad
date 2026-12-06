@@ -1,0 +1,150 @@
+diff --git a/src/vs/base/browser/overlayLayoutElement.ts b/src/vs/base/browser/overlayLayoutElement.ts
+index 6299d391..28be7517 100644
+--- a/src/vs/base/browser/overlayLayoutElement.ts
++++ b/src/vs/base/browser/overlayLayoutElement.ts
+@@ -3,7 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { getComputedStyle, setParentFlowTo } from './dom.js';
++import { getComputedStyle, getWindow, setParentFlowTo } from './dom.js';
+ import { IDisposable } from '../common/lifecycle.js';
+ import { generateUuid } from '../common/uuid.js';
+ 
+@@ -21,6 +21,13 @@ function getOrCreateAnchorName(element: HTMLElement): string {
+ 	return name;
+ }
+ 
++/**
++ * WebKit before Safari 26 has no CSS anchor positioning and drops the `anchor()` and `anchor-size()`
++ * declarations below, which leaves the overlay without a box. There the boxes are written in px
++ * from script and kept in step with the anchors.
++ */
++const hasAnchorPositioning = typeof CSS === 'undefined' || CSS.supports('top', 'anchor(top)');
++
+ /**
+  * Positions an element over another element anywhere in the dom using absolute positioning.
+  *
+@@ -34,6 +41,11 @@ export class OverlayLayoutElement implements IDisposable {
+ 	private _currentAnchor?: { readonly element: HTMLElement; readonly name: string };
+ 	private _clippingAnchor?: { readonly element: HTMLElement; readonly name: string };
+ 
++	private _disposed = false;
++	private _followFrame?: { readonly window: Window; readonly handle: number };
++	private _contentBox = '';
++	private _rootBox = '';
++
+ 	/**
+ 	 * The root element that contains the overlay element.
+ 	 *
+@@ -63,9 +75,13 @@ export class OverlayLayoutElement implements IDisposable {
+ 
+ 		this._root.style.position = 'absolute';
+ 		this._root.style.pointerEvents = 'none';
++
++		this._followAnchors();
+ 	}
+ 
+ 	public dispose(): void {
++		this._disposed = true;
++		this._cancelFollowFrame();
+ 		this.root.remove();
+ 	}
+ 
+@@ -102,6 +118,96 @@ export class OverlayLayoutElement implements IDisposable {
+ 
+ 		this._updateClipping(options?.clippingContainer);
+ 		this._updateZIndex(anchorElement);
++		this._followAnchors();
++	}
++
++	/**
++	 * Without CSS anchor positioning: write the boxes now, then check them once per animation frame
++	 * for as long as the overlay lives, because the anchors move and resize with every layout.
++	 */
++	private _followAnchors(): void {
++		if (hasAnchorPositioning || this._disposed || !this._currentAnchor) {
++			return;
++		}
++
++		this._syncBoxes(true);
++		this._scheduleFollowFrame();
++	}
++
++	private _scheduleFollowFrame(): void {
++		if (!this._currentAnchor) {
++			return;
++		}
++
++		const targetWindow = getWindow(this._currentAnchor.element);
++		if (this._followFrame?.window === targetWindow) {
++			return;
++		}
++
++		this._cancelFollowFrame();
++		const handle = targetWindow.requestAnimationFrame(() => {
++			this._followFrame = undefined;
++			if (this.content.style.visibility !== 'hidden') {
++				this._syncBoxes(false);
++			}
++			this._scheduleFollowFrame();
++		});
++		this._followFrame = { window: targetWindow, handle };
++	}
++
++	private _cancelFollowFrame(): void {
++		if (this._followFrame) {
++			this._followFrame.window.cancelAnimationFrame(this._followFrame.handle);
++			this._followFrame = undefined;
++		}
++	}
++
++	private _syncBoxes(force: boolean): void {
++		if (!this._currentAnchor) {
++			return;
++		}
++
++		// The content is `position: fixed`: its box is the anchor's box in the viewport.
++		const anchorRect = this._currentAnchor.element.getBoundingClientRect();
++		const contentBox = `${anchorRect.top},${anchorRect.left},${anchorRect.width},${anchorRect.height}`;
++		if (force || contentBox !== this._contentBox) {
++			this._contentBox = contentBox;
++			this.content.style.top = `${anchorRect.top}px`;
++			this.content.style.left = `${anchorRect.left}px`;
++			this.content.style.width = `${anchorRect.width}px`;
++			this.content.style.height = `${anchorRect.height}px`;
++		}
++
++		const ws = this._root.style;
++		if (!this._clippingAnchor) {
++			// `top/left/right/bottom: 0` from `_updateClipping` size the root once its own size is gone.
++			if (this._rootBox) {
++				this._rootBox = '';
++				ws.removeProperty('width');
++				ws.removeProperty('height');
++			}
++			return;
++		}
++
++		// The root is `position: absolute`: its box is the clipping container's box, measured from
++		// the padding edge of the root's offset parent.
++		const clipRect = this._clippingAnchor.element.getBoundingClientRect();
++		let top = clipRect.top;
++		let left = clipRect.left;
++		const offsetParent = this._root.offsetParent;
++		if (offsetParent) {
++			const parentRect = offsetParent.getBoundingClientRect();
++			top -= parentRect.top + offsetParent.clientTop - offsetParent.scrollTop;
++			left -= parentRect.left + offsetParent.clientLeft - offsetParent.scrollLeft;
++		}
++		const rootBox = `${top},${left},${clipRect.width},${clipRect.height}`;
++		if (force || rootBox !== this._rootBox) {
++			this._rootBox = rootBox;
++			ws.top = `${top}px`;
++			ws.left = `${left}px`;
++			ws.width = `${clipRect.width}px`;
++			ws.height = `${clipRect.height}px`;
++		}
+ 	}
+ 
+ 	/**
