@@ -1,13 +1,22 @@
 diff --git a/src/vs/base/browser/cssValue.ts b/src/vs/base/browser/cssValue.ts
-index 84cee852..90abb32b 100644
+index 84cee852..c52248ce 100644
 --- a/src/vs/base/browser/cssValue.ts
 +++ b/src/vs/base/browser/cssValue.ts
+@@ -3,7 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ import { Color } from '../common/color.js';
+-import { FileAccess } from '../common/network.js';
++import { FileAccess, Schemas } from '../common/network.js';
+ import { URI } from '../common/uri.js';
+ 
+ export type CssFragment = string & { readonly __cssFragment: unique symbol };
 @@ -62,7 +62,7 @@ export function asCSSUrl(uri: URI | null | undefined): CssFragment {
  	if (!uri) {
  		return asFragment(`url('')`);
  	}
 -	return inline`url('${asFragment(CSS.escape(FileAccess.uriToBrowserUri(uri).toString(true)))}')`;
-+	return inline`url('${asFragment(CSS.escape(FileAccess.uriToBrowserUri(uri).toString()))}')`;
++	return inline`url('${asFragment(CSS.escape(FileAccess.uriToBrowserUri(uri).toString(uri.scheme === Schemas.vscodeRemote)))}')`;
  }
  
  export function className(value: string, escapingExpected = false): CssFragment {
@@ -41,15 +50,24 @@ index 5163aaae..3a0a4049 100644
  		if (uri.scheme === Schemas.vscodeRemote) {
  			return RemoteAuthorities.rewrite(uri);
 diff --git a/src/vs/workbench/services/themes/browser/cssExtensionPoint.ts b/src/vs/workbench/services/themes/browser/cssExtensionPoint.ts
-index 69b74111..13329ed4 100644
+index 69b74111..f5109757 100644
 --- a/src/vs/workbench/services/themes/browser/cssExtensionPoint.ts
 +++ b/src/vs/workbench/services/themes/browser/cssExtensionPoint.ts
+@@ -11,7 +11,7 @@ import { IFileService, FileChangeType } from '../../../../platform/files/common/
+ import { IBrowserWorkbenchEnvironmentService } from '../../environment/browser/environmentService.js';
+ import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+ import { URI } from '../../../../base/common/uri.js';
+-import { FileAccess } from '../../../../base/common/network.js';
++import { FileAccess, Schemas } from '../../../../base/common/network.js';
+ import { createLinkElement } from '../../../../base/browser/dom.js';
+ import { IWorkbenchThemeService } from '../common/workbenchThemeService.js';
+ import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 @@ -311,7 +311,7 @@ export class CSSExtensionPoint {
  		element.rel = 'stylesheet';
  		element.type = 'text/css';
  		element.className = `extension-contributed-css ${extensionId}`;
 -		element.href = FileAccess.uriToBrowserUri(uri).toString(true);
-+		element.href = FileAccess.uriToBrowserUri(uri).toString();
++		element.href = FileAccess.uriToBrowserUri(uri).toString(uri.scheme === Schemas.vscodeRemote);
  		disposables.add(toDisposable(() => element.remove()));
  		return element;
  	}
@@ -58,7 +76,7 @@ index 69b74111..13329ed4 100644
  					// Cache-bust by adding a timestamp query parameter
  					const browserUri = FileAccess.uriToBrowserUri(uri);
 -					entry.element.href = browserUri.with({ query: `v=${Date.now()}` }).toString(true);
-+					entry.element.href = browserUri.with({ query: `v=${Date.now()}` }).toString();
++					entry.element.href = browserUri.with({ query: `v=${Date.now()}` }).toString(uri.scheme === Schemas.vscodeRemote);
  				}
  			}
  		}
