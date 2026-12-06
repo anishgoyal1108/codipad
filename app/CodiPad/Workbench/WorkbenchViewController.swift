@@ -664,9 +664,7 @@ final class WorkbenchViewController: UIViewController {
         // so WKWebView and the workbench resize to the area where the editor can actually be used.
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.autoresizingMask = []
-        #if DEBUG
         webView.isInspectable = true
-        #endif
         let viewport = workbenchViewport
         viewport.clipsToBounds = true
         viewport.translatesAutoresizingMaskIntoConstraints = false
