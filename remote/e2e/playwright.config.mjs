@@ -2,7 +2,10 @@
 import { defineConfig, devices } from '@playwright/test';
 
 const browser = process.env.E2E_BROWSER ?? 'webkit';
-const device = { webkit: devices['Desktop Safari'], chromium: devices['Desktop Chrome'] }[browser];
+const project = name => ({
+	name,
+	use: { ...{ webkit: devices['Desktop Safari'], chromium: devices['Desktop Chrome'] }[name], browserName: name === 'chromium' ? 'chromium' : 'webkit' },
+});
 
 export default defineConfig({
 	testDir: './tests',
@@ -12,5 +15,8 @@ export default defineConfig({
 	workers: 1,
 	reporter: [['list'], ['html', { open: 'never', outputFolder: 'report' }], ...(process.env.CI ? [['github']] : [])],
 	use: { trace: 'retain-on-failure', video: 'retain-on-failure', screenshot: 'only-on-failure' },
-	projects: [{ name: browser, use: { ...device, browserName: browser === 'chromium' ? 'chromium' : 'webkit' } }],
+	// A manifest check that says `"browser": "chromium"` is tagged @chromium and runs there (a webview that
+	// Playwright's WebKit build cannot load); a project without checks starts no browser.
+	projects: browser === 'chromium' ? [project(browser)]
+		: [{ ...project(browser), grepInvert: /@chromium/ }, { ...project('chromium'), grep: /@chromium/ }],
 });

@@ -37,5 +37,8 @@ fi
 
 cd "$here"
 npm ci --no-audit --no-fund
-npx playwright install "${E2E_BROWSER:-webkit}"
+browsers=("${E2E_BROWSER:-webkit}")
+# Checks the manifest marks "browser": "chromium" run in Chromium.
+grep -q '"browser": *"chromium"' "$manifest" && browsers+=(chromium)
+npx playwright install "${browsers[@]}"
 CODIPAD_REMOTE_URL="$CODIPAD_REMOTE_URL" CODIPAD_REMOTE_MANIFEST="$manifest" npx playwright test "$@"

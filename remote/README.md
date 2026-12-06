@@ -60,9 +60,11 @@ The test connects, accepts workspace trust, runs `codipad-remote check` in the r
 | `activation_required` | Extensions that must activate without errors once used. |
 | `commands` | `{ "name", "run", "expect", "timeout", "required", "cwd" }`, run in a login shell on the host. |
 | `dig` | `{ "cli", "repo" }`: checks the Claude Code SessionStart and PreToolUse hooks on a registered repo. |
-| `ui.webviews` | `{ "name", "command", "open", "text" }`: Command Palette titles the test runs, and text expected inside the webview. |
+| `ui.webviews` | `{ "name", "command", "open", "text", "browser" }`: Command Palette titles the test runs, and text expected inside the webview. `"browser": "chromium"` runs that check in Chromium (see below). |
 | `ui.notebook` | `{ "enabled", "kernel" }`: run `parity.ipynb` with a kernel whose picker label matches `kernel`. |
 | `require_tailscale`, `check_service` | Set to `false` only for CI. |
+
+Playwright's WebKit build on Linux does not pass the static imports of a webview's modules to the webview's service worker, so a webview built that way (Codex) stays empty there, although it renders in CodiPad on the iPad and in Chromium. Give such a check `"browser": "chromium"`: it then runs in Chromium against the same server, and everything else stays in WebKit.
 
 ## Upgrades
 

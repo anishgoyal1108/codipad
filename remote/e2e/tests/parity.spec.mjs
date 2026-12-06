@@ -103,6 +103,14 @@ async function openFile(name) {
 	await page.keyboard.press('Enter');
 }
 
+/**
+ * The title of a manifest UI check. A check that says `"browser": "chromium"` is tagged, and the
+ * Playwright config runs tagged checks in Chromium and the rest in WebKit.
+ */
+function titled(kind, check) {
+	return `${kind}: ${check.name ?? check.id}${check.browser === 'chromium' ? ' @chromium' : ''}`;
+}
+
 async function terminalRun(command) {
 	await runCommand('Terminal: Create New Terminal');
 	const terminal = page.locator('.terminal-wrapper.active .xterm, .terminal-wrapper .xterm').last();
@@ -192,7 +200,7 @@ test('host check passes: server, extensions, commands, dig hooks', async () => {
 });
 
 for (const webview of ui.webviews ?? []) {
-	test(`webview opens: ${webview.name}`, async () => {
+	test(titled('webview opens', webview), async () => {
 		if (webview.open) {
 			await openFile(webview.open);
 		}
