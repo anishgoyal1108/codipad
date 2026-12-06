@@ -182,7 +182,29 @@ def prepare_e2e_workspace(manifest: dict) -> Path:
     }
     (ws / "parity.ipynb").write_text(json.dumps(notebook, indent=1) + "\n")
     (ws / "parity.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n\n\nprint(add(2, 3))\n")
+    # Write the manifest's fixtures (ui.files) and remove the files its checks expect to be produced.
+    ui = manifest.get("ui", {})
+    for name, content in (ui.get("files") or {}).items():
+        target = e2e_path(ws, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, list):
+            content = "\n".join(content) + "\n"
+        elif not isinstance(content, str):
+            content = json.dumps(content, indent=1) + "\n"
+        target.write_text(content)
+    for check in ui.get("extensions") or []:
+        produced = (check.get("expect") or {}).get("file")
+        if produced:
+            e2e_path(ws, produced).unlink(missing_ok=True)
     return ws
+
+
+def e2e_path(ws: Path, name: str) -> Path:
+    """A manifest file name inside the scratch workspace; anything that would leave it is refused."""
+    target = (ws / name).resolve()
+    if not target.is_relative_to(ws.resolve()) or target == ws.resolve():
+        sys.exit(f"codipad-remote: {name!r} is not a file inside the end-to-end workspace")
+    return target
 
 
 def cmd_install(a, manifest):
@@ -352,24 +374,43 @@ def run_in_shell(command: str, cwd: str | None, timeout: int) -> subprocess.Comp
     return run([login_shell(), "-lc", command], timeout=timeout, cwd=cwd)
 
 
-def activation_from_logs() -> tuple[set[str], dict[str, str], str]:
-    """Extensions activated / failed in the newest remote extension-host log."""
+def names_folder(log_dir: Path, folder: str) -> bool:
+    """Whether a log in an extension host's log folder names this workspace folder."""
+    needle = folder.encode()
+    for path in log_dir.rglob("*"):
+        try:
+            if path.is_file() and path.stat().st_size < 16 * 1024 * 1024 and needle in path.read_bytes():
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def activation_from_logs(folder: str | None = None, since: float = 0.0) -> tuple[set[str], dict[str, str], str]:
+    """Extensions activated / failed in the newest remote extension-host log, or in each one naming `folder` since `since`."""
     logs = sorted(glob.glob(str(SERVER_DATA / "data/logs/*/**/remoteexthost.log"), recursive=True),
                   key=os.path.getmtime)
     if not logs:
         return set(), {}, ""
-    text = Path(logs[-1]).read_text(errors="replace")
-    activated = {m.lower() for m in re.findall(r"ExtensionService#_doActivateExtension ([\w.-]+)", text)}
-    failed = {}
-    for m in re.finditer(r"Activating extension '?([\w.-]+)'? failed[^\n]*", text):
-        failed[m.group(1).lower()] = m.group(0)[:300]
-    return activated, failed, logs[-1]
+    mine = [log for log in logs if os.path.getmtime(log) >= since and names_folder(Path(log).parent, folder)] if folder else []
+    logs = mine or logs[-1:]
+    activated, failed = set(), {}
+    for log in logs:
+        text = Path(log).read_text(errors="replace")
+        activated |= {m.lower() for m in re.findall(r"ExtensionService#_doActivateExtension ([\w.-]+)", text)}
+        for m in re.finditer(r"Activating extension '?([\w.-]+)'? failed[^\n]*", text):
+            failed[m.group(1).lower()] = m.group(0)[:300]
+    return activated, failed, logs[-1] if len(logs) == 1 else f"{len(logs)} logs, the newest {logs[-1]}"
 
 
 def cmd_check(a, manifest):
     report = Report()
     version, commit = pinned_commit(manifest)
     port = port_of(manifest)
+    in_e2e = bool(a.out_dir) and Path(a.out_dir).resolve() == E2E_WORKSPACE.resolve()
+    if in_e2e and not a.activation:
+        # The end-to-end test runs this check first: give its later checks fresh fixtures.
+        prepare_e2e_workspace(manifest)
 
     # server
     product = server_dir(commit) / "product.json"
@@ -399,7 +440,9 @@ def cmd_check(a, manifest):
 
     # activation (populated after a client has connected and used the extensions)
     if a.activation:
-        activated, failed, log = activation_from_logs()
+        # The windows of this run: those written to since its fixtures were prepared (a little before, too).
+        prepared = (E2E_WORKSPACE / "run-check.sh").stat().st_mtime - 300 if in_e2e else 0.0
+        activated, failed, log = activation_from_logs(str(E2E_WORKSPACE) if in_e2e else None, prepared)
         for ident in manifest.get("activation_required", []):
             i = ident.lower()
             if i in failed:

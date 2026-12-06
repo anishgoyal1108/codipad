@@ -48,7 +48,9 @@ install -m 600 /dev/null ~/.config/codipad-remote/e2e-url && echo 'https://…' 
 CODIPAD_REMOTE_MANIFEST=/path/to/manifest.json remote/e2e/run.sh
 ```
 
-The test connects, accepts workspace trust, runs `codipad-remote check` in the remote terminal, opens each webview in the manifest (for example the Claude Code panel), runs a notebook cell on the host kernel, and checks that the manifest's `activation_required` extensions activated without errors. A failed check does not stop the ones after it. The HTML report is in `remote/e2e/report`. On Arch and other non-Debian systems it runs in Microsoft's Playwright container with host networking.
+The test connects, accepts workspace trust, runs `codipad-remote check` in the remote terminal, opens each webview in the manifest (for example the Claude Code panel), runs a notebook cell on the host kernel, runs the manifest's check for each extension, and checks that the manifest's `activation_required` extensions activated without errors. A failed check does not stop the ones after it. The HTML report is in `remote/e2e/report`. On Arch and other non-Debian systems it runs in Microsoft's Playwright container with host networking.
+
+The test only opens the scratch workspace (`~/.local/state/codipad-remote/e2e` on the host). `codipad-remote check` writes its fixtures there when the test runs it: the built-in ones, the manifest's `ui.files`, and a clean start for the files the extension checks expect to be produced.
 
 ## Manifest
 
@@ -62,7 +64,30 @@ The test connects, accepts workspace trust, runs `codipad-remote check` in the r
 | `dig` | `{ "cli", "repo" }`: checks the Claude Code SessionStart and PreToolUse hooks on a registered repo. |
 | `ui.webviews` | `{ "name", "command", "open", "text", "browser" }`: Command Palette titles the test runs, and text expected inside the webview. `"browser": "chromium"` runs that check in Chromium (see below). |
 | `ui.notebook` | `{ "enabled", "kernel" }`: run `parity.ipynb` with a kernel whose picker label matches `kernel`. |
+| `ui.files` | `{ "name": content }`: fixtures for the checks below, written into the scratch workspace. Content is a string, a list of lines, or an object written as JSON. |
+| `ui.extensions` | `{ "id", "name", "open", "steps", "expect", "timeout", "browser" }`: one check per extension, see below. |
 | `require_tailscale`, `check_service` | Set to `false` only for CI. |
+
+### Extension checks
+
+Each `ui.extensions` entry opens a file (`open`), runs its `steps`, then waits up to `timeout` seconds (default 90) for what `expect` describes: something only a working extension shows.
+
+| Step | What it does |
+| --- | --- |
+| `{ "command": title }` | Runs a command from the Command Palette. |
+| `{ "pick": regex, "optional": true }` | Chooses a row of the quick pick the command opened. An optional row is skipped when it does not appear. |
+| `{ "keys": [..] }`, `{ "type": text }`, `{ "click": selector }` | Keys, text and a click, as a user would give them. |
+
+| Expectation | Passes when |
+| --- | --- |
+| `{ "webview": regex }` | a webview the steps opened shows that text |
+| `{ "frame": regex }` | a frame inside the workbench shows that text (a notebook output, a page inside a webview) |
+| `{ "status": regex }` | a status-bar entry matches |
+| `{ "problem": regex }` | the Problems view lists a matching diagnostic (the source is part of the text) |
+| `{ "editor": regex }` | the text of the active editor matches (after a formatter ran) |
+| `{ "pick": regex }` | a row of the open quick pick matches |
+| `{ "file": name, "text": regex }` | the extension wrote that file in the scratch workspace |
+| `{ "selector": css, "text": regex }` | an element of the workbench matches |
 
 Playwright's WebKit build on Linux does not pass the static imports of a webview's modules to the webview's service worker, so a webview built that way (Codex) stays empty there, although it renders in CodiPad on the iPad and in Chromium. Give such a check `"browser": "chromium"`: it then runs in Chromium against the same server, and everything else stays in WebKit.
 

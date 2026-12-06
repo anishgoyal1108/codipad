@@ -2,7 +2,8 @@
 // CodiPad and Safari use), over the same URL the iPad opens. Everything it exercises runs on the host.
 //
 //   CODIPAD_REMOTE_URL       output of `codipad-remote url --e2e` (contains the access token)
-//   CODIPAD_REMOTE_MANIFEST  the same manifest the host uses (ui.webviews, ui.notebook, activation_required)
+//   CODIPAD_REMOTE_MANIFEST  the same manifest the host uses (ui.webviews, ui.notebook, ui.extensions,
+//                            activation_required)
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 
@@ -75,15 +76,26 @@ async function acceptTrustIfAsked() {
 	}
 }
 
-/** Runs a command from the Command Palette by its title. */
-async function runCommand(title) {
+/**
+ * Runs a command from the Command Palette by its title. An optional command is skipped when the palette
+ * does not offer it (its precondition does not hold).
+ */
+async function runCommand(title, optional = false) {
 	await handleDialogs();
 	await page.keyboard.press('Escape');
+	// A webview that keeps the keyboard to itself would swallow F1: give the focus back to the workbench.
+	await page.evaluate(() => {
+		if (document.activeElement instanceof HTMLIFrameElement) { document.activeElement.blur(); }
+	});
 	await page.keyboard.press('F1');
 	const input = page.locator('.quick-input-widget input.input');
 	await expect(input).toBeVisible({ timeout: 15_000 });
 	await input.fill(`>${title}`);
 	const row = page.locator('.quick-input-list .monaco-list-row', { hasText: title }).first();
+	if (optional && !await row.waitFor({ timeout: 5_000 }).then(() => true, () => false)) {
+		await page.keyboard.press('Escape');
+		return;
+	}
 	await expect(row, `command "${title}" in the palette`).toBeVisible({ timeout: 20_000 });
 	await row.click();
 }
@@ -98,7 +110,7 @@ async function readRemote(path) {
 async function openFile(name) {
 	await runCommand('Go to File...');
 	await page.locator('.quick-input-widget input.input').fill(name);
-	await expect(page.locator('.quick-input-list .monaco-list-row', { hasText: name }).first())
+	await expect(page.locator('.quick-input-list .monaco-list-row', { hasText: name.split('/').pop() }).first())
 		.toBeVisible({ timeout: 30_000 });
 	await page.keyboard.press('Enter');
 }
@@ -179,6 +191,70 @@ async function webviewContent(before, text) {
 	return levels[reached];
 }
 
+/**
+ * The frames inside the workbench: webviews, notebook outputs, previews. The workbench's own frame is
+ * left out, because its editors show the source text that an output is expected to repeat.
+ */
+function innerFrames() {
+	return page.frames().filter(frame => frame !== page.mainFrame());
+}
+
+/** One step of an extension check: a Command Palette title, a quick-pick row, keys, typed text or a click. */
+async function runStep(step) {
+	if (step.command) {
+		await runCommand(step.command);
+	} else if (step.pick) {
+		const row = page.locator('.quick-input-widget .quick-input-list .monaco-list-row')
+			.filter({ hasText: new RegExp(step.pick, 'i') }).first();
+		// An optional row is one the extension only asks for the first time (a kit, a kernel).
+		if (step.optional && !await row.waitFor({ timeout: 15_000 }).then(() => true, () => false)) {
+			return;
+		}
+		await row.click({ timeout: 60_000 });
+	} else if (step.keys) {
+		for (const key of [step.keys].flat()) {
+			await page.keyboard.press(key);
+		}
+	} else if (step.type) {
+		await page.keyboard.type(step.type, { delay: 20 });
+	} else if (step.click) {
+		await page.locator(step.click).first().click({ timeout: 60_000 });
+	}
+	await page.waitForTimeout(step.wait ?? 500);
+}
+
+/**
+ * Looks for what an extension check expects (see `ui.extensions` in remote/README.md) and answers
+ * 'found', or what is on screen instead, so a failure says what the extension did show.
+ */
+async function evidence(expected, before) {
+	const kind = Object.keys(expected).find(key => key !== 'text');
+	const wanted = new RegExp(kind === 'file' || kind === 'selector' ? expected.text ?? '' : expected[kind], 'i');
+	const texts = selector => page.locator(selector).evaluateAll(nodes => nodes.map(node =>
+		`${node.getAttribute('aria-label') ?? ''} ${node.textContent ?? ''}`.replace(/\s+/g, ' ').trim()));
+	let seen = [];
+	switch (kind) {
+		case 'webview': seen = [await webviewContent(before, expected.webview)]; return seen[0] === 'visible' ? 'found' : seen[0];
+		case 'frame':
+			for (const frame of innerFrames()) {
+				if (await frame.getByText(wanted).count().catch(() => 0)) { return 'found'; }
+			}
+			break;
+		case 'status': seen = await texts('.statusbar-item'); break;
+		case 'problem': seen = await texts('.markers-panel .monaco-list-row'); break;
+		case 'pick': seen = await texts('.quick-input-widget .quick-input-list .monaco-list-row'); break;
+		case 'selector': seen = await texts(expected.selector); break;
+		case 'editor':
+			seen = await page.locator('.editor-group-container.active .monaco-editor .view-lines').evaluateAll(editors =>
+				editors.map(lines => [...lines.children].sort((a, b) => parseInt(a.style.top) - parseInt(b.style.top))
+					.map(line => line.textContent.replace(/\u00a0/g, ' ')).join('\n')));
+			break;
+		case 'file': seen = [await readRemote(`${folder}/${expected.file}`) ?? '(no such file)']; break;
+		default: throw new Error(`Unknown expectation in the manifest: ${JSON.stringify(expected)}`);
+	}
+	return seen.some(text => wanted.test(text)) ? 'found' : `not found in: ${seen.join(' | ').slice(0, 600) || '(nothing)'}`;
+}
+
 test('connects to the server and opens the workspace', async () => {
 	// The Explorer lists the e2e workspace, which only exists on the host: the remote connection works.
 	await runCommand('View: Show Explorer');
@@ -222,6 +298,8 @@ if (ui.notebook?.enabled) {
 		await page.waitForTimeout(3_000);
 		await handleDialogs();
 		await snap('notebook-opened');
+		// An output saved by an earlier run would pass for this one. The command is only offered when there is one.
+		await runCommand('Notebook: Clear All Outputs', true);
 		// Run the way a user would: the notebook toolbar's Run All, else the cell's own shortcut.
 		const runAll = notebook.locator('.notebook-toolbar-container').getByText(/Run All/i).first();
 		if (await runAll.isVisible().catch(() => false)) {
@@ -237,16 +315,42 @@ if (ui.notebook?.enabled) {
 			const picker = page.locator('.quick-input-widget');
 			if (await picker.isVisible().catch(() => false)) {
 				const rows = page.locator('.quick-input-list .monaco-list-row');
-				const match = rows.filter({ hasText: kernel }).first();
-				await ((await match.count()) ? match : rows.first()).click().catch(() => {});
+				const offered = (await rows.allInnerTexts().catch(() => [])).map(text => text.replace(/\s+/g, ' ').trim());
+				const wanted = offered.find(text => kernel.test(text));
+				console.log(`[kernel picker] chose "${wanted ?? offered[0]}" of: ${offered.slice(0, 8).join(' | ')}`);
+				// The picker can close under the click (the kernel was chosen meanwhile): never wait for it.
+				await (wanted ? rows.filter({ hasText: kernel }) : rows).first().click({ timeout: 5_000 }).catch(() => {});
 			}
-			for (const frame of page.frames()) {
+			for (const frame of innerFrames()) {
 				if (await frame.getByText('PARITY_NOTEBOOK_OK').count().catch(() => 0)) { ran = true; break; }
 			}
 			if (!ran) { await page.waitForTimeout(3_000); }
 		}
 		await snap('notebook');
 		expect(ran, 'PARITY_NOTEBOOK_OK printed by the notebook cell').toBe(true);
+	});
+}
+
+// One check per extension: do what makes it activate (open a file of its kind, run its command), then
+// look for something only a working extension shows.
+for (const check of ui.extensions ?? []) {
+	test(titled('extension works', check), async () => {
+		if (check.open) {
+			await openFile(check.open);
+			await page.waitForTimeout(2_000);
+		}
+		const before = await webviewNames();
+		for (const step of check.steps ?? []) {
+			await runStep(step);
+		}
+		if (check.expect.problem) {
+			await runCommand('Problems: Focus on Problems View');
+		}
+		await expect.poll(async () => { await handleDialogs(); return evidence(check.expect, before); }, {
+			message: `${check.id}: ${JSON.stringify(check.expect)}`, timeout: (check.timeout ?? 90) * 1_000, intervals: [1_000],
+		}).toBe('found');
+		await snap(`extension-${check.id}`);
+		await page.keyboard.press('Escape');
 	});
 }
 

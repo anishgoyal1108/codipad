@@ -15,6 +15,10 @@
     "webviews": [
       { "name": "Markdown preview", "open": "README.md", "command": "Markdown: Open Preview to the Side", "text": "CodiPad remote end-to-end workspace" }
     ],
-    "notebook": { "enabled": true, "kernel": "Python" }
+    "notebook": { "enabled": true, "kernel": "Python" },
+    "files": { "duplicate.yaml": ["name: parity", "name: again"] },
+    "extensions": [
+      { "id": "redhat.vscode-yaml", "name": "YAML", "open": "duplicate.yaml", "expect": { "problem": "YAML" } }
+    ]
   }
 }
