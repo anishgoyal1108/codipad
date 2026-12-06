@@ -134,6 +134,39 @@ function failures(report, group) {
 		.map(r => `${r.group}/${r.name}: ${r.detail}`);
 }
 
+/** The ids of the workbench's webviews: each iframe.webview carries its id as its name. */
+function webviewNames() {
+	return page.locator('iframe.webview').evaluateAll(frames => frames.map(frame => frame.name));
+}
+
+/**
+ * Says how far the webviews opened since `before` got. A webview's iframe loads pre/index.html, which
+ * shows the extension's document in iframe#active-frame. 'visible' means that document has a box and
+ * rendered text on screen (matching `text`, when given); any other answer names the level that is missing.
+ */
+async function webviewContent(before, text) {
+	const levels = ['no webview iframe', 'no active frame', 'active frame empty', 'text not found', 'visible'];
+	let reached = 0;
+	for (const name of (await webviewNames()).filter(name => !before.includes(name))) {
+		const host = page.frameLocator(`iframe.webview[name="${name}"]`);
+		const active = host.locator('iframe#active-frame');
+		let level = 1;
+		if (await active.count().catch(() => 0)) {
+			const shown = await page.locator(`iframe.webview[name="${name}"]`).isVisible().catch(() => false)
+				&& await active.isVisible().catch(() => false);
+			const content = shown && await host.frameLocator('iframe#active-frame').locator('body').evaluate(body => {
+				const box = body.getBoundingClientRect();
+				const style = getComputedStyle(body);
+				return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
+					? body.innerText.trim() : '';
+			}, null, { timeout: 5_000 }).catch(() => '');
+			level = !content ? 2 : text && !new RegExp(text, 'i').test(content) ? 3 : 4;
+		}
+		reached = Math.max(reached, level);
+	}
+	return levels[reached];
+}
+
 test('connects to the server and opens the workspace', async () => {
 	await page.goto(target);
 	await expect(page.locator('.monaco-workbench')).toBeVisible({ timeout: 120_000 });
@@ -162,19 +195,12 @@ for (const webview of ui.webviews ?? []) {
 		if (webview.open) {
 			await openFile(webview.open);
 		}
-		const before = await page.locator('iframe.webview').count();
+		const before = await webviewNames();
 		await runCommand(webview.command);
-		await expect.poll(() => page.locator('iframe.webview').count(), {
-			message: `a webview for ${webview.name}`, timeout: 90_000,
-		}).toBeGreaterThan(before);
-		if (webview.text) {
-			await expect.poll(async () => {
-				for (const frame of page.frames()) {
-					if (await frame.getByText(new RegExp(webview.text, 'i')).count().catch(() => 0)) { return true; }
-				}
-				return false;
-			}, { message: `"${webview.text}" inside the ${webview.name} webview`, timeout: 90_000 }).toBe(true);
-		}
+		// A blank panel has its iframes and no content, so the poll reports the first level that is missing.
+		await expect.poll(() => webviewContent(before, webview.text), {
+			message: `visible content in the ${webview.name} webview`, timeout: 90_000,
+		}).toBe('visible');
 		await snap(`webview-${webview.name}`);
 	});
 }
