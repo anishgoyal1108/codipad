@@ -10,6 +10,29 @@ spec = importlib.util.spec_from_file_location("codipad_remote", SCRIPT)
 codipad_remote = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(codipad_remote)
 
+SETTINGS = {"hooks": {
+    "SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "/opt/tools/dig hook"}]},
+                     {"hooks": [{"type": "command", "command": "/opt/tools/sync-kick"}]}],
+    "PreToolUse": [{"matcher": "Write|Edit|Bash", "hooks": [{"type": "command", "command": "/opt/tools/dig hook"}]},
+                   {"matcher": "WebFetch", "hooks": [{"type": "command", "command": "/opt/tools/audit"}]}],
+}}
+
+
+class ClaudeHookTests(unittest.TestCase):
+    def test_lists_every_command_of_an_event(self):
+        self.assertEqual(codipad_remote.claude_hook_commands(SETTINGS, "SessionStart"),
+                         ["/opt/tools/dig hook", "/opt/tools/sync-kick"])
+
+    def test_a_matcher_must_cover_the_whole_tool_name(self):
+        self.assertEqual(codipad_remote.claude_hook_commands(SETTINGS, "PreToolUse", "Edit"), ["/opt/tools/dig hook"])
+        self.assertEqual(codipad_remote.claude_hook_commands(SETTINGS, "PreToolUse", "MultiEdit"), [])
+        self.assertEqual(codipad_remote.claude_hook_commands(SETTINGS, "PreToolUse", "WebFetch"), ["/opt/tools/audit"])
+
+    def test_an_event_without_hooks_has_no_commands(self):
+        self.assertEqual(codipad_remote.claude_hook_commands(SETTINGS, "Stop"), [])
+        self.assertEqual(codipad_remote.claude_hook_commands({}, "SessionStart"), [])
+
+
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

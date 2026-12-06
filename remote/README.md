@@ -62,6 +62,7 @@ The test only opens the scratch workspace (`~/.local/state/codipad-remote/e2e` o
 | `activation_required` | Extensions that must activate without errors once used. |
 | `commands` | `{ "name", "run", "expect", "timeout", "required", "cwd" }`, run in a login shell on the host. |
 | `dig` | `{ "cli", "repo" }`: checks the Claude Code SessionStart and PreToolUse hooks on a registered repo. |
+| `claude_hooks` | `{ "event", "command", "tool", "required" }`: Claude Code's `~/.claude/settings.json` must run a hook whose command contains `command` for that event (for `tool`, when the event has matchers), and its program must exist. |
 | `ui.webviews` | `{ "name", "command", "open", "text", "browser" }`: Command Palette titles the test runs, and text expected inside the webview. `"browser": "chromium"` runs that check in Chromium (see below). |
 | `ui.notebook` | `{ "enabled", "kernel" }`: run `parity.ipynb` with a kernel whose picker label matches `kernel`. |
 | `ui.files` | `{ "name": content }`: fixtures for the checks below, written into the scratch workspace. Content is a string, a list of lines, or an object written as JSON. |

@@ -403,6 +403,17 @@ def activation_from_logs(folder: str | None = None, since: float = 0.0) -> tuple
     return activated, failed, logs[-1] if len(logs) == 1 else f"{len(logs)} logs, the newest {logs[-1]}"
 
 
+def claude_hook_commands(settings: dict, event: str, tool: str | None = None) -> list[str]:
+    """The commands Claude Code's settings run for a hook event (for `tool`, when the event has matchers)."""
+    commands = []
+    for group in (settings.get("hooks") or {}).get(event) or []:
+        matcher = group.get("matcher") or ""
+        if tool and matcher not in ("", "*") and not re.fullmatch(matcher, tool):
+            continue
+        commands += [h.get("command", "") for h in group.get("hooks") or [] if h.get("type", "command") == "command"]
+    return commands
+
+
 def cmd_check(a, manifest):
     report = Report()
     version, commit = pinned_commit(manifest)
@@ -486,6 +497,26 @@ def cmd_check(a, manifest):
                        "no deny: an allow window may be open (dig allow 0)" if not denied else "")
             st = run([cli, "status", repo], timeout=20)
             report.add("dig", "dig status", st.returncode == 0 and "not registered" not in st.stdout, st.stdout + st.stderr)
+
+    # Claude Code hooks (the entries in its settings that run dig, a sync, ...)
+    hooks = manifest.get("claude_hooks") or []
+    if hooks:
+        settings_file = Path(os.environ.get("CLAUDE_CONFIG_DIR", HOME / ".claude")) / "settings.json"
+        try:
+            settings = json.loads(settings_file.read_text())
+        except (OSError, ValueError) as e:
+            settings = None
+            report.add("hooks", f"{settings_file} readable", False, str(e))
+        for hook in hooks if settings is not None else []:
+            event, wanted, tool = hook["event"], hook["command"], hook.get("tool")
+            name = f"{event} runs {wanted}" + (f" for {tool}" if tool else "")
+            found = [c for c in claude_hook_commands(settings, event, tool) if wanted in c]
+            if not found:
+                report.add("hooks", name, False, f"no such hook in {settings_file}", required=hook.get("required", True))
+                continue
+            program = shlex.split(expand(found[0]))[0]
+            runnable = os.access(program, os.X_OK) if os.sep in program else shutil.which(program) is not None
+            report.add("hooks", name, runnable, f"{program} is not an executable", required=hook.get("required", True))
 
     # report
     summary = {"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "host": platform.node(), "version": version,
