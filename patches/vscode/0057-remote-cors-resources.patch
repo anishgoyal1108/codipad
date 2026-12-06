@@ -1,0 +1,184 @@
+diff --git a/src/vs/base/browser/cssValue.ts b/src/vs/base/browser/cssValue.ts
+index c52248ce..47ba7108 100644
+--- a/src/vs/base/browser/cssValue.ts
++++ b/src/vs/base/browser/cssValue.ts
+@@ -65,6 +65,37 @@ export function asCSSUrl(uri: URI | null | undefined): CssFragment {
+ 	return inline`url('${asFragment(CSS.escape(FileAccess.uriToBrowserUri(uri).toString(uri.scheme === Schemas.vscodeRemote)))}')`;
+ }
+ 
++/**
++ * Returns a URL that the page may load in CORS mode, a promise of one while the resource
++ * is being fetched, or `undefined` to keep the browser URI of the resource.
++ */
++export type CorsUrlResolver = (uri: URI) => string | Promise<string | undefined> | undefined;
++
++let corsUrlResolver: CorsUrlResolver | undefined;
++
++export function setCorsUrlResolver(resolver: CorsUrlResolver | undefined): void {
++	corsUrlResolver = resolver;
++}
++
++/**
++ * Like `asCSSUrl`, for a resource that the browser loads in CORS mode (a mask image, a font).
++ * The result is only a promise while the resolver is fetching the resource.
++ */
++export function asCorsCSSUrl(uri: URI): CssFragment | Promise<CssFragment> {
++	const toCSSUrl = (url: string | undefined) => url === undefined ? asCSSUrl(uri) : inline`url('${asFragment(CSS.escape(url))}')`;
++	const url = corsUrlResolver?.(uri);
++	return typeof url === 'object' ? url.then(toCSSUrl, () => asCSSUrl(uri)) : toCSSUrl(url);
++}
++
++export function withCorsCSSUrl(uri: URI, callback: (cssUrl: CssFragment) => void): void {
++	const cssUrl = asCorsCSSUrl(uri);
++	if (typeof cssUrl === 'string') {
++		callback(cssUrl);
++	} else {
++		cssUrl.then(callback);
++	}
++}
++
+ export function className(value: string, escapingExpected = false): CssFragment {
+ 	const out = CSS.escape(value);
+ 	if (!escapingExpected && out !== value) {
+diff --git a/src/vs/platform/theme/browser/iconsStyleSheet.ts b/src/vs/platform/theme/browser/iconsStyleSheet.ts
+index 7215f066..9b42304f 100644
+--- a/src/vs/platform/theme/browser/iconsStyleSheet.ts
++++ b/src/vs/platform/theme/browser/iconsStyleSheet.ts
+@@ -63,9 +63,18 @@ export function getIconsStyleSheet(themeService: IThemeService | undefined): IIc
+ 
+ 				const src = new css.Builder();
+ 				for (const l of definition.src) {
+-					src.push(css.inline`${css.asCSSUrl(l.location)} format(${css.stringValue(l.format)})`);
++					const url = css.asCorsCSSUrl(l.location);
++					if (typeof url === 'string') {
++						src.push(css.inline`${url} format(${css.stringValue(l.format)})`);
++					} else {
++						// Still being fetched: write the font face again once it is there.
++						url.then(() => onDidChangeEmmiter.fire());
++					}
++				}
++				const sources = src.join(', ');
++				if (sources) {
++					rules.push(css.inline`@font-face { src: ${sources}; font-family: ${css.stringValue(id)};${fontWeight}${fontStyle} font-display: block; }`);
+ 				}
+-				rules.push(css.inline`@font-face { src: ${src.join(', ')}; font-family: ${css.stringValue(id)};${fontWeight}${fontStyle} font-display: block; }`);
+ 			}
+ 
+ 			rules.push(css.inline`:root { ${rootAttribs.join(' ')} }`);
+diff --git a/src/vs/workbench/browser/parts/paneCompositeBar.ts b/src/vs/workbench/browser/parts/paneCompositeBar.ts
+index ee76b0ef..7bee5def 100644
+--- a/src/vs/workbench/browser/parts/paneCompositeBar.ts
++++ b/src/vs/workbench/browser/parts/paneCompositeBar.ts
+@@ -13,7 +13,7 @@ import { IColorTheme } from '../../../platform/theme/common/themeService.js';
+ import { CompositeBar, ICompositeBarItem, CompositeDragAndDrop } from './compositeBar.js';
+ import { Dimension, isMouseEvent } from '../../../base/browser/dom.js';
+ import { createCSSRule } from '../../../base/browser/domStylesheets.js';
+-import { asCSSUrl } from '../../../base/browser/cssValue.js';
++import { asCSSUrl, withCorsCSSUrl } from '../../../base/browser/cssValue.js';
+ import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
+ import { IExtensionService } from '../../services/extensions/common/extensions.js';
+ import { URI, UriComponents } from '../../../base/common/uri.js';
+@@ -404,14 +404,14 @@ export class PaneCompositeBar extends Disposable {
+ 				const iconId = `activity-${id.replace(/\./g, '-')}-${hash.digest()}`;
+ 				const iconClass = `.monaco-workbench .${this.options.partContainerClass} .monaco-action-bar .action-label.${iconId}`;
+ 				classNames = [iconId, 'uri-icon'];
+-				createCSSRule(iconClass, `
+-				mask: ${cssUrl} no-repeat 50% 50%;
++				withCorsCSSUrl(icon, maskUrl => createCSSRule(iconClass, `
++				mask: ${maskUrl} no-repeat 50% 50%;
+ 				mask-size: var(--activity-bar-icon-size, ${this.options.iconSize}px);
+-				-webkit-mask: ${cssUrl} no-repeat 50% 50%;
++				-webkit-mask: ${maskUrl} no-repeat 50% 50%;
+ 				-webkit-mask-size: var(--activity-bar-icon-size, ${this.options.iconSize}px);
+ 				mask-origin: padding;
+ 				-webkit-mask-origin: padding;
+-			`);
++			`));
+ 			} else if (ThemeIcon.isThemeIcon(icon)) {
+ 				classNames = ThemeIcon.asClassNameArray(icon);
+ 			}
+diff --git a/src/vs/workbench/browser/parts/views/viewPane.ts b/src/vs/workbench/browser/parts/views/viewPane.ts
+index 73d35bde..355a94d2 100644
+--- a/src/vs/workbench/browser/parts/views/viewPane.ts
++++ b/src/vs/workbench/browser/parts/views/viewPane.ts
+@@ -9,7 +9,7 @@ import { Event, Emitter } from '../../../../base/common/event.js';
+ import { asCssVariable, foreground } from '../../../../platform/theme/common/colorRegistry.js';
+ import { after, append, $, trackFocus, EventType, addDisposableListener, Dimension, reset, isAncestorOfActiveElement, isActiveElement } from '../../../../base/browser/dom.js';
+ import { createCSSRule } from '../../../../base/browser/domStylesheets.js';
+-import { asCssValueWithDefault, asCSSUrl } from '../../../../base/browser/cssValue.js';
++import { asCssValueWithDefault, withCorsCSSUrl } from '../../../../base/browser/cssValue.js';
+ import { DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+ import { Action, IAction, IActionRunner } from '../../../../base/common/actions.js';
+ import { ActionsOrientation, IActionViewItem, prepareActions } from '../../../../base/browser/ui/actionbar/actionbar.js';
+@@ -542,12 +542,12 @@ export abstract class ViewPane extends Pane implements IView {
+ 			cssClass = `view-${this.id.replace(/[\.\:]/g, '-')}`;
+ 			const iconClass = `.pane-header .icon.${cssClass}`;
+ 
+-			createCSSRule(iconClass, `
+-				mask: ${asCSSUrl(icon)} no-repeat 50% 50%;
++			withCorsCSSUrl(icon, maskUrl => createCSSRule(iconClass, `
++				mask: ${maskUrl} no-repeat 50% 50%;
+ 				mask-size: 24px;
+-				-webkit-mask: ${asCSSUrl(icon)} no-repeat 50% 50%;
++				-webkit-mask: ${maskUrl} no-repeat 50% 50%;
+ 				-webkit-mask-size: 16px;
+-			`);
++			`));
+ 		} else if (ThemeIcon.isThemeIcon(icon)) {
+ 			cssClass = ThemeIcon.asClassName(icon);
+ 		}
+diff --git a/src/vs/workbench/contrib/chat/browser/viewsWelcome/chatViewWelcomeController.ts b/src/vs/workbench/contrib/chat/browser/viewsWelcome/chatViewWelcomeController.ts
+index 752a93fd..58600d8f 100644
+--- a/src/vs/workbench/contrib/chat/browser/viewsWelcome/chatViewWelcomeController.ts
++++ b/src/vs/workbench/contrib/chat/browser/viewsWelcome/chatViewWelcomeController.ts
+@@ -3,7 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { asCSSUrl } from '../../../../../base/browser/cssValue.js';
++import { asCSSUrl, withCorsCSSUrl } from '../../../../../base/browser/cssValue.js';
+ import * as dom from '../../../../../base/browser/dom.js';
+ import { createCSSRule } from '../../../../../base/browser/domStylesheets.js';
+ import { IRenderedMarkdown } from '../../../../../base/browser/markdownRenderer.js';
+@@ -167,11 +167,11 @@ export class ChatViewWelcomePart extends Disposable {
+ 					const iconId = `chat-welcome-icon-${hash.digest()}`;
+ 					const iconClass = `.chat-welcome-view-icon.${iconId}`;
+ 
+-					createCSSRule(iconClass, `
+-					mask: ${cssUrl} no-repeat 50% 50%;
+-					-webkit-mask: ${cssUrl} no-repeat 50% 50%;
++					withCorsCSSUrl(content.icon, maskUrl => createCSSRule(iconClass, `
++					mask: ${maskUrl} no-repeat 50% 50%;
++					-webkit-mask: ${maskUrl} no-repeat 50% 50%;
+ 					background-color: var(--vscode-icon-foreground);
+-				`);
++				`));
+ 					icon.classList.add(iconId, 'custom-icon');
+ 				}
+ 			}
+diff --git a/src/vs/workbench/services/themes/browser/fileIconThemeData.ts b/src/vs/workbench/services/themes/browser/fileIconThemeData.ts
+index 63bbdfd8..47b7f442 100644
+--- a/src/vs/workbench/services/themes/browser/fileIconThemeData.ts
++++ b/src/vs/workbench/services/themes/browser/fileIconThemeData.ts
+@@ -418,6 +418,12 @@ export class FileIconThemeLoader {
+ 			}));
+ 		}
+ 		const browserResource = (uri: URI) => browserResources.get(uri.toString()) ?? uri;
++		const fontUrls = new Map<string, css.CssFragment>();
++		for (const font of Array.isArray(iconThemeDocument.fonts) ? iconThemeDocument.fonts : []) {
++			for (const source of font.src) {
++				fontUrls.set(source.path, await css.asCorsCSSUrl(browserResource(resolvePath(source.path))));
++			}
++		}
+ 
+ 		const cssRules = new css.Builder();
+ 
+@@ -427,7 +433,7 @@ export class FileIconThemeLoader {
+ 			const defaultFontSize = this.tryNormalizeFontSize(fonts[0].size) || '150%';
+ 			fonts.forEach(font => {
+ 				const fontSrcs = new css.Builder();
+-				fontSrcs.push(...font.src.map(l => css.inline`${css.asCSSUrl(browserResource(resolvePath(l.path)))} format(${css.stringValue(l.format)})`));
++				fontSrcs.push(...font.src.map(l => css.inline`${fontUrls.get(l.path)!} format(${css.stringValue(l.format)})`));
+ 				cssRules.push(css.inline`@font-face { src: ${fontSrcs.join(', ')}; font-family: ${css.stringValue(font.id)}; font-weight: ${css.identValue(font.weight)}; font-style: ${css.identValue(font.style)}; font-display: block; }`);
+ 
+ 				const fontSize = this.tryNormalizeFontSize(font.size);

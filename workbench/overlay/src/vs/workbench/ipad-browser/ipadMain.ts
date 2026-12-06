@@ -33,6 +33,7 @@ import { AbstractPathService, IPathService } from '../services/path/common/pathS
 import { NativeRemoteWorkspaceProvider, NativeLocalWorkspaceSelection, NativeWorkspaceFileSelection, parseNativeWorkspaceSelection, parseNativeLocalWorkspaceSelection, identifyNativeWorkspaceFile, commitNativeWorkspaceFile, cancelNativeWorkspaceFile, resolveNativeWorkspaceFolders, restoreRelocatedNativeEditors, remoteWorkspaceSceneStorage, sceneWorkspaceIdentifier } from './nativeRemoteWorkspace.js';
 import './nativeRemoteActions.js';
 import { loadRemoteServerToken, NativeRemoteWebSocketFactory, prepareRemoteResources } from './nativeRemoteServer.js';
+import { installRemoteCorsResources } from './remoteCorsResources.js';
 import { IOpenerService } from '../../platform/opener/common/opener.js';
 import { NativeExternalOpener } from './nativeExternalOpener.js';
 import { ServiceIdentifier } from '../../platform/instantiation/common/instantiation.js';
@@ -780,6 +781,9 @@ export class IpadMain extends Disposable {
 		));
 		own(IRemoteAgentService, remoteAgentService);
 		attempt.add(RemoteFileSystemProviderClient.register(remoteAgentService, fileService, logService));
+		// Masks and fonts of remote extensions are loaded in CORS mode, which the server does not allow
+		// for this page's origin: read them through the file service instead.
+		attempt.add(installRemoteCorsResources(fileService, logService));
 
 		// Accounts and policy -------------------------------------------------------------------
 		const defaultAccountService = attempt.add(new DefaultAccountService(productService));
