@@ -32,7 +32,9 @@ import { callNative, isNativeAvailable } from './nativeBridge.js';
 import { AbstractPathService, IPathService } from '../services/path/common/pathService.js';
 import { NativeRemoteWorkspaceProvider, NativeLocalWorkspaceSelection, NativeWorkspaceFileSelection, parseNativeWorkspaceSelection, parseNativeLocalWorkspaceSelection, identifyNativeWorkspaceFile, commitNativeWorkspaceFile, cancelNativeWorkspaceFile, resolveNativeWorkspaceFolders, restoreRelocatedNativeEditors, remoteWorkspaceSceneStorage, sceneWorkspaceIdentifier } from './nativeRemoteWorkspace.js';
 import './nativeRemoteActions.js';
-import { loadRemoteServerToken, NativeRemoteWebSocketFactory, prepareRemoteResources } from './nativeRemoteServer.js';
+import { loadRemoteServerToken, NativeRemoteWebSocketFactory, prepareRemoteResources, remoteAuthorityUsesTls } from './nativeRemoteServer.js';
+import { NativePortForwarding, nativePortForwardingResolver } from './nativePortForwarding.js';
+import { ITunnelService } from '../../platform/tunnel/common/tunnel.js';
 import { installRemoteCorsResources } from './remoteCorsResources.js';
 import { IOpenerService } from '../../platform/opener/common/opener.js';
 import { NativeExternalOpener } from './nativeExternalOpener.js';
@@ -441,6 +443,9 @@ export class IpadMain extends Disposable {
 			accessor.get(IWorkingCopyService), accessor.get(ILifecycleService), accessor.get(IUriIdentityService)
 		))) : undefined;
 		instantiationService.invokeFunction(accessor => accessor.get(IOpenerService).setDefaultExternalOpener(new NativeExternalOpener()));
+		if (this.workspaceProvider.remoteAuthority) {
+			this._register(instantiationService.invokeFunction(accessor => accessor.get(IOpenerService).registerExternalUriResolver(nativePortForwardingResolver(accessor.get(ITunnelService)))));
+		}
 		this._register(registerNativeViewportLayout(container, () => workbench.layout()));
 		bootStep('workbench-started');
 
@@ -694,12 +699,16 @@ export class IpadMain extends Disposable {
 		// Environment ---------------------------------------------------------------------------
 		// Profile and authority identity are fixed for this workbench service graph.
 		const logsHome = URI.from({ scheme: 'codipad-logs', path: '/logs' });
+		// A server added with Connect to Remote Server gets its ports forwarded to loopback listeners of the app.
+		const remoteAuthority = this.workspaceProvider.remoteAuthority;
+		const portForwarding = remoteAuthority && !remoteAuthority.includes('+') && isNativeAvailable() ? new NativePortForwarding() : undefined;
 		const environmentService = Object.assign(new BrowserWorkbenchEnvironmentService(workspace.id, logsHome, {
 			remoteAuthority: this.workspaceProvider.remoteAuthority,
 			secretStorageProvider: new NativeSecretStorageProvider(),
 			// Desktop product default; WebKit rendering does not imply browser-product autosave.
 			// The standard configuration layer still permits user/workspace overrides.
-			configurationDefaults: { 'files.autoSave': 'off' },
+			configurationDefaults: { 'files.autoSave': 'off', 'remote.autoForwardPorts': false },
+			tunnelProvider: portForwarding?.tunnelProvider,
 			workspaceProvider: this.workspaceProvider
 		}, productService), { supportsLocalNodeExtensionHost: isNativeAvailable() });
 		own(IBrowserWorkbenchEnvironmentService, environmentService);
@@ -758,7 +767,6 @@ export class IpadMain extends Disposable {
 			getResourceUriProvider: () => uri => uri
 		});
 		own(IRemoteAuthorityResolverService, remoteAuthorityResolverService);
-		const remoteAuthority = this.workspaceProvider.remoteAuthority;
 		if (remoteAuthority && !remoteAuthority.includes('+')) {
 			prepareRemoteResources(remoteAuthority);
 			try {
@@ -774,6 +782,12 @@ export class IpadMain extends Disposable {
 		const requireMicrosoftSigning = (globalThis as typeof globalThis & { __codipadMicrosoftSigning?: boolean }).__codipadMicrosoftSigning === true;
 		const signService = requireMicrosoftSigning ? new RequiredMicrosoftSignService(productService) : new SignService(productService);
 		own(ISignService, signService);
+		if (portForwarding && remoteAuthority) {
+			portForwarding.connect({
+				commit: productService.commit, quality: productService.quality, signService, logService, ipcLogger: null,
+				addressProvider: { getAddress: async () => (await remoteAuthorityResolverService.resolveAuthority(remoteAuthority)).authority }
+			}, remoteAuthorityUsesTls(remoteAuthority));
+		}
 
 		const remoteAgentService = attempt.add(new RemoteAgentService(
 			remoteSocketFactoryService, userDataProfileService, environmentService, productService,

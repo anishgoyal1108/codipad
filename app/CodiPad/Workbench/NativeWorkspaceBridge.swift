@@ -144,6 +144,7 @@ final class NativeWorkspaceBridge: NSObject {
         "secrets.get", "secrets.set", "secrets.delete", "secrets.keys",
         "clipboard.readText", "clipboard.writeText",
         "webview.open", "webview.close",
+        "tunnel.listen", "tunnel.accept", "tunnel.connect", "tunnel.receive", "tunnel.send", "tunnel.close",
         "terminal.create", "terminal.input", "terminal.ack", "terminal.ackBatch", "terminal.resize", "terminal.signal",
         "terminal.metadata", "terminal.clearBuffer", "terminal.setUnicodeVersion", "terminal.setNextCommandId", "terminal.attachIdentity", "terminal.attach", "terminal.resume", "terminal.detach", "terminal.ackExit", "terminal.serialize", "terminal.incarnation", "terminal.setLayout", "terminal.getLayout",
         "terminal.stop", "terminal.cwd", "terminal.list", "terminal.environment", "terminal.pathExists", "terminal.profileEnvironment", "terminal.shells",
@@ -193,6 +194,8 @@ final class NativeWorkspaceBridge: NSObject {
     private let secretStore = WorkspaceSecretStore(service: "\(Bundle.main.bundleIdentifier ?? "com.bendews.codipad").extension-secrets")
     /// Accessed on ioQueue; resource loading must not delay ordinary folder editing at startup.
     private var webviewService: NativeWebviewService?
+    /// Accessed on ioQueue; forwarded ports of a remote server live with the page that asked for them.
+    private var tunnelService: NativeTunnelService?
     /// Accessed only on ioQueue; restored native grants precede workbench storage selection.
     private var workspaceState: NativeWorkspaceState?
     // On ioQueue. Only a native picker, an incoming file, or a verified bookmark supplies
@@ -393,6 +396,8 @@ final class NativeWorkspaceBridge: NSObject {
             for resume in waiting { resume() }
             self.webviewService?.closeAll()
             self.webviewService = nil
+            self.tunnelService?.closeAll()
+            self.tunnelService = nil
         }
     }
 
@@ -403,8 +408,9 @@ final class NativeWorkspaceBridge: NSObject {
         ioQueue.async { [weak self] in
             let allowed: Bool
             if let self, !self.isTornDown {
-                allowed = self.webviewService?.allowsNavigation(to: url, from: sourceURL,
-                    sourceOrigin: sourceOrigin, trustedWorkbench: trustedWorkbench) ?? false
+                allowed = (self.webviewService?.allowsNavigation(to: url, from: sourceURL,
+                    sourceOrigin: sourceOrigin, trustedWorkbench: trustedWorkbench) ?? false)
+                    || self.tunnelService?.allowsNavigation(to: url) == true
             } else {
                 allowed = false
             }
@@ -610,6 +616,8 @@ final class NativeWorkspaceBridge: NSObject {
                     token.send(Self.error("Unavailable", "webview service could not start"))
                 }
             }
+        case "tunnel.listen", "tunnel.accept", "tunnel.connect", "tunnel.receive", "tunnel.send", "tunnel.close":
+            handleTunnel(method: method, params: params, token: token)
         case "secrets.get", "secrets.set", "secrets.delete", "secrets.keys":
             ioQueue.async { [weak self] in
                 guard let self, !self.isTornDown else { return }
@@ -2538,6 +2546,76 @@ final class NativeWorkspaceBridge: NSObject {
         token.send(Self.error(code, message))
     }
 
+    // MARK: - tunnel.*
+
+    private func handleTunnel(method: String, params: [String: Any], token: ReplyToken) {
+        let keys = Set(params.keys)
+        let port = (params["port"] as? Int).flatMap { UInt16(exactly: $0) }
+        ioQueue.async { [weak self] in
+            guard let self, !self.isTornDown else { return }
+            let succeed: (Any) -> Void = { value in
+                DispatchQueue.main.async { token.send(Self.ok(value)) }
+            }
+            let fail: (NativeTunnelServiceError) -> Void = { failure in
+                DispatchQueue.main.async { token.send(Self.error(failure.code, failure.message)) }
+            }
+            let invalid = NativeTunnelServiceError(code: "InvalidRequest", message: "invalid tunnel request")
+            if self.tunnelService == nil { self.tunnelService = NativeTunnelService() }
+            let service = self.tunnelService!
+            switch method {
+            case "tunnel.listen":
+                guard keys == ["port"], let port else { fail(invalid); return }
+                service.listen(port: port) { result in
+                    switch result {
+                    case .success(let listener): succeed(["id": listener.id, "port": Int(listener.port)] as [String: Any])
+                    case .failure(let failure): fail(failure)
+                    }
+                }
+            case "tunnel.accept":
+                guard keys == ["id"], let id = params["id"] as? String else { fail(invalid); return }
+                service.accept(id: id) { result in
+                    switch result {
+                    case .success(let connection): succeed(["connection": connection])
+                    case .failure(let failure): fail(failure)
+                    }
+                }
+            case "tunnel.connect":
+                guard keys == ["host", "port", "tls"], let host = params["host"] as? String, let port, port != 0,
+                      let tls = params["tls"] as? Bool else { fail(invalid); return }
+                // Only a server the user added with Connect to Remote Server may be dialled.
+                let key = "codipad.remoteServer.connectionToken/\(host):\(port)"
+                guard (try? self.secretStore.perform("secrets.get", params: ["key": key])) is String else {
+                    fail(NativeTunnelServiceError(code: "Unavailable", message: "unknown remote server"))
+                    return
+                }
+                service.connect(host: host, port: port, tls: tls) { result in
+                    switch result {
+                    case .success(let connection): succeed(["connection": connection])
+                    case .failure(let failure): fail(failure)
+                    }
+                }
+            case "tunnel.receive":
+                guard keys == ["connection"], let id = params["connection"] as? String else { fail(invalid); return }
+                service.receive(id: id) { result in
+                    switch result {
+                    case .success(let data): succeed(data.base64EncodedString())
+                    case .failure(let failure): fail(failure)
+                    }
+                }
+            case "tunnel.send":
+                guard keys == ["connection", "data"], let id = params["connection"] as? String,
+                      let data = (params["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { fail(invalid); return }
+                service.send(id: id, data: data) { failure in
+                    if let failure { fail(failure) } else { succeed(NSNull()) }
+                }
+            default:
+                guard keys == ["id"], let id = params["id"] as? String else { fail(invalid); return }
+                service.close(id: id)
+                succeed(NSNull())
+            }
+        }
+    }
+
     // MARK: - dialog.open
 
     private struct PickerOptions {
@@ -2924,12 +3002,16 @@ final class NativeWorkspaceBridge: NSObject {
             fileSystem.stopAllFileTransfers()
             webviewService?.closeAll()
             webviewService = nil
+            tunnelService?.closeAll()
+            tunnelService = nil
         }
     }
 
     func prepareForRendererReload(completion: @escaping (Result<Void, Error>) -> Void) {
         let terminatedPage = terminatedTerminalPage
         ioQueue.async { [self] in
+            tunnelService?.closeAll()
+            tunnelService = nil
             // The independent AHP server survives. NativeAgentHost.start returns its live
             // authenticated endpoint to the replacement stock client.
             extensionHost.prepareForRendererReload { [self] result in

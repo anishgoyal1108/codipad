@@ -163,7 +163,7 @@ jobs:
             app/CodiPad/Workbench/NativeWorkspaceBridge.swift
           .github/scripts/annotate-run.sh "Swift type-check (loopback servers)" xcrun --sdk iphoneos swiftc -typecheck \
             -target arm64-apple-ios18.0 app/CodiPad/Workbench/NativeWorkbenchAssetServer.swift \
-            app/CodiPad/Workbench/NativeWebviewService.swift
+            app/CodiPad/Workbench/NativeWebviewService.swift app/CodiPad/Workbench/NativeTunnelService.swift
 
       - uses: actions/download-artifact@v4
         with:

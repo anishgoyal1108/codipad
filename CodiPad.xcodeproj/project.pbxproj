@@ -12,6 +12,7 @@
 		B30000000000000000000091 /* TerminalKeyboardBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30000000000000000000091 /* TerminalKeyboardBar.swift */; };
 		B40000000000000000000001 /* NativeMarketplace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F40000000000000000000001 /* NativeMarketplace.swift */; };
 		341B044B539ED69558472557 /* NativeWebviewService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9348A723E741CA99BFF4103B /* NativeWebviewService.swift */; };
+		7C1E5A0D9B2F4E6381A0D4C2 /* NativeTunnelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D3B9E7A1C4F4A2698E0B6F1 /* NativeTunnelService.swift */; };
 		3004055E0021E7870B79AD64 /* NativeWorkbenchAssetServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BC3067B9119FCE0F64AE5A1 /* NativeWorkbenchAssetServer.swift */; };
 		37ED77DD5CEC0ED6A0047EC2 /* NativeStorageMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECB8EF9752F3D284262E569A /* NativeStorageMigration.swift */; };
 		45325F4834DC0E74ECCEE292 /* NativeWorkspaceState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1182D08415710B497C882A7B /* NativeWorkspaceState.swift */; };
@@ -64,6 +65,7 @@
 		1182D08415710B497C882A7B /* NativeWorkspaceState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeWorkspaceState.swift; sourceTree = "<group>"; };
 		9BC3067B9119FCE0F64AE5A1 /* NativeWorkbenchAssetServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeWorkbenchAssetServer.swift; sourceTree = "<group>"; };
 		9348A723E741CA99BFF4103B /* NativeWebviewService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeWebviewService.swift; sourceTree = "<group>"; };
+		5D3B9E7A1C4F4A2698E0B6F1 /* NativeTunnelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTunnelService.swift; sourceTree = "<group>"; };
 		ECB8EF9752F3D284262E569A /* NativeStorageMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeStorageMigration.swift; sourceTree = "<group>"; };
 		F20000000000000000000004 /* NativeExtensionHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeExtensionHost.swift; sourceTree = "<group>"; };
 		F20000000000000000000008 /* LinuxExtensionHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinuxExtensionHost.swift; sourceTree = "<group>"; };
@@ -165,6 +167,7 @@
 				1182D08415710B497C882A7B /* NativeWorkspaceState.swift */,
 				9BC3067B9119FCE0F64AE5A1 /* NativeWorkbenchAssetServer.swift */,
 				9348A723E741CA99BFF4103B /* NativeWebviewService.swift */,
+				5D3B9E7A1C4F4A2698E0B6F1 /* NativeTunnelService.swift */,
 				ECB8EF9752F3D284262E569A /* NativeStorageMigration.swift */,
 			);
 			path = Workbench;
@@ -359,6 +362,7 @@
 				45325F4834DC0E74ECCEE292 /* NativeWorkspaceState.swift in Sources */,
 				3004055E0021E7870B79AD64 /* NativeWorkbenchAssetServer.swift in Sources */,
 				341B044B539ED69558472557 /* NativeWebviewService.swift in Sources */,
+				7C1E5A0D9B2F4E6381A0D4C2 /* NativeTunnelService.swift in Sources */,
 				37ED77DD5CEC0ED6A0047EC2 /* NativeStorageMigration.swift in Sources */,
 				B20000000000000000000004 /* NativeExtensionHost.swift in Sources */,
 				B20000000000000000000008 /* LinuxExtensionHost.swift in Sources */,
